@@ -3,8 +3,10 @@ import time
 import MySQLdb
 
 class Upsert:
+
     def __init__(self, db_pool):
         self.db_pool = db_pool
+
 
     def process_and_save(self, batch_data: Dict[str, List[tuple]]):
         if not batch_data or not batch_data.get('main'):
@@ -48,12 +50,17 @@ class Upsert:
                 ) VALUES (%s, %s, %s, %s, %s)
             """
 
-            # Sub-chunk CPEs if there are massive lists to prevent MySQLdb memory blowups
-            products = batch_data.get('products', [])
-            chunk_size = 2000
-            chunked_products = [products[i:i + chunk_size] for i in range(0, len(products), chunk_size)] if products else []
+            cves = batch_data.get('main', [])
+            cve_chunk_size = 2000
+            chunked_cves = [cves[i:i + cve_chunk_size] for i in range(0, len(cves), cve_chunk_size)] if cves else []
 
-            tasks = [(cve_sql, [batch_data['main']], "CVEs")]
+            products = batch_data.get('products', [])
+            product_chunk_size = 2000
+            chunked_products = [products[i:i + product_chunk_size] for i in range(0, len(products), product_chunk_size)] if products else []
+
+            tasks = []
+            if chunked_cves:
+                tasks.append((cve_sql, chunked_cves, "CVEs"))
             if chunked_products:
                 tasks.append((cpe_sql, chunked_products, "Products"))
 
@@ -95,6 +102,7 @@ class Upsert:
                 cursor.close()
             if conn:
                 conn.close()
+
 
     def save_mitre_framework(self, data: Dict[str, List[tuple]]):
         if not data or not data.get('tactics'):

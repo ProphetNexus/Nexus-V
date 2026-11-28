@@ -4,6 +4,7 @@ import MySQLdb.cursors
 from pathlib import Path
 
 class DBReader:
+
     def __init__(self, db_pool):
         self.db_pool = db_pool
         self.root = self.db_pool._find_project_root()
@@ -17,6 +18,7 @@ class DBReader:
                 self.premade_queries = yaml.safe_load(f).get('queries', {})
         except Exception as e:
             raise RuntimeError(f"Critical configuration error in DBReader: {e}") from e
+
 
     def run_query(self, query_type=None, start_date=None, end_date=None, search_term=None):
         if query_type not in self.premade_queries:
@@ -42,13 +44,3 @@ class DBReader:
                 cursor.close()
             if conn:
                 conn.close()
-
-if __name__ == "__main__":
-    try:
-        from ingestion.database.db_pool import DatabasePool
-        pool = DatabasePool()
-        reader = DBReader(pool)
-        print(f"Success! Root identified at: {reader.root}")
-        print(f"Queries loaded: {list(reader.premade_queries.keys())}")
-    except Exception as e:
-        print(f"Initialization failed: {e}")

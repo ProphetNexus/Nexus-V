@@ -2,7 +2,9 @@ CREATE DATABASE IF NOT EXISTS `CVE_DB`
 CHARACTER SET utf8mb4 
 COLLATE utf8mb4_unicode_ci;
 
+
 USE `CVE_DB`;
+
 
 CREATE TABLE IF NOT EXISTS `cves` (
     `cve_id` VARCHAR(25) NOT NULL,
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS `cves` (
     FULLTEXT INDEX `idx_description_search` (`description`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
 CREATE TABLE IF NOT EXISTS `cve_affected_products` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     `cve_id` VARCHAR(25) NOT NULL,
@@ -45,6 +48,7 @@ CREATE TABLE IF NOT EXISTS `cve_affected_products` (
     FULLTEXT INDEX `idx_cpe_ft` (`cpe_string`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
 CREATE TABLE IF NOT EXISTS `cases` (
     `case_id` VARCHAR(36) NOT NULL,
     `name` VARCHAR(255) NOT NULL,
@@ -54,6 +58,7 @@ CREATE TABLE IF NOT EXISTS `cases` (
     `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`case_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 CREATE TABLE IF NOT EXISTS `tool_execution_records` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -72,6 +77,7 @@ CREATE TABLE IF NOT EXISTS `tool_execution_records` (
     INDEX `idx_case_tool` (`case_id`, `tool_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
 CREATE TABLE IF NOT EXISTS `agent_handoff_records` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `case_id` VARCHAR(36) NOT NULL,
@@ -85,6 +91,7 @@ CREATE TABLE IF NOT EXISTS `agent_handoff_records` (
     CONSTRAINT `fk_handoff_parent` FOREIGN KEY (`parent_handoff_id`) REFERENCES `agent_handoff_records` (`id`) ON DELETE SET NULL,
     INDEX `idx_case_handoff` (`case_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 CREATE TABLE IF NOT EXISTS `claim_verification_records` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -102,6 +109,7 @@ CREATE TABLE IF NOT EXISTS `claim_verification_records` (
     INDEX `idx_verification` (`verification_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
 CREATE TABLE IF NOT EXISTS `attack_tactics` (
     `tactic_id` VARCHAR(20) NOT NULL,
     `name` VARCHAR(255) NOT NULL,
@@ -109,6 +117,7 @@ CREATE TABLE IF NOT EXISTS `attack_tactics` (
     `url` VARCHAR(255),
     PRIMARY KEY (`tactic_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 CREATE TABLE IF NOT EXISTS `attack_techniques` (
     `technique_id` VARCHAR(20) NOT NULL,
@@ -119,6 +128,7 @@ CREATE TABLE IF NOT EXISTS `attack_techniques` (
     PRIMARY KEY (`technique_id`),
     CONSTRAINT `fk_parent_technique` FOREIGN KEY (`parent_technique_id`) REFERENCES `attack_techniques` (`technique_id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 CREATE TABLE IF NOT EXISTS `technique_tactics` (
     `technique_id` VARCHAR(20) NOT NULL,

@@ -5,6 +5,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 class DatabasePool:
+
     _instance = None
 
     def __new__(cls):
@@ -13,12 +14,14 @@ class DatabasePool:
             cls._instance._initialize_pool()
         return cls._instance
 
+
     def _find_project_root(self) -> Path:
         current = Path(__file__).resolve().parent
         for path in [current] + list(current.parents):
             if (path / 'main.py').exists() and (path / 'configs').is_dir():
                 return path
         return Path(__file__).resolve().parent.parent.parent
+
 
     def _initialize_pool(self):
         root = self._find_project_root()
@@ -31,7 +34,7 @@ class DatabasePool:
                 maxconnections=15,
                 mincached=5,
                 blocking=True,
-                ping=0,
+                ping=2,
                 user=os.getenv('DB_USER'),
                 passwd=os.getenv('DB_PASSWORD'),
                 host=os.getenv('DB_HOST', 'localhost'),
@@ -41,6 +44,7 @@ class DatabasePool:
             )
         except MySQLdb.Error as e:
             raise ConnectionError(f"Failed to initialize MySQL Connection Pool: {e}") from e
+
 
     def get_connection(self):
         try:

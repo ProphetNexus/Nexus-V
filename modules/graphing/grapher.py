@@ -4,7 +4,16 @@ from pathlib import Path
 
 class Make_Graph:
     def __init__(self):
-        self.root = Path(__file__).resolve().parent.parent
+        # Locate project root dynamically from nested modules/graphing/ path
+        current = Path(__file__).resolve().parent
+        self.root = current
+        for path in [current] + list(current.parents):
+            if (path / 'main.py').exists() and (path / 'configs').is_dir():
+                self.root = path
+                break
+        else:
+            self.root = current.parent.parent.parent
+            
         self.config_path = self.root / 'configs' / 'graphs.conf'
         self.data = None
         

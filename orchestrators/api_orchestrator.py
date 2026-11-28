@@ -1,14 +1,15 @@
 import sys
 import time
 from modules.logger import log_manager
-from ingestion.database.db_pool import DatabasePool
-from ingestion.database.db_filler import Upsert
-from ingestion.pullers.nvd_puller import NVDFetcher
-from ingestion.processors.nvd_processor import NVDProcessor
-from ingestion.pullers.mitre_puller import MITREFetcher
-from ingestion.processors.mitre_processor import MITREProcessor
+from modules.ingestion.database.db_pool import DatabasePool
+from modules.ingestion.database.db_filler import Upsert
+from modules.ingestion.pullers.nvd_puller import NVDFetcher
+from modules.ingestion.processors.nvd_processor import NVDProcessor
+from modules.ingestion.pullers.mitre_puller import MITREFetcher
+from modules.ingestion.processors.mitre_processor import MITREProcessor
 
 class APIManager:
+
     def __init__(self):
         self.logger = log_manager()
         try:
@@ -23,6 +24,7 @@ class APIManager:
         except Exception as e:
             self.logger.log_critical(f"APIManager failed to initialize infrastructure: {e}")
             sys.exit(1)
+
 
     def run_nvd_sync(self, mode='lastmod', days=None):
         start_time = time.time()
@@ -52,6 +54,7 @@ class APIManager:
                 self.logger.log_critical(f"Infrastructure failure: {e}")
             sys.exit(1)
 
+
     def run_mitre_sync(self):
         self.logger.log_info("Starting MITRE ATT&CK Framework Full Refresh...")
         try:
@@ -65,6 +68,7 @@ class APIManager:
             self.logger.log_info("MITRE Sync Completed Successfully.")
         except Exception as e:
             self.logger.log_error(f"MITRE Sync Failed: {e}")
+
 
 if __name__ == "__main__":
     manager = APIManager()
