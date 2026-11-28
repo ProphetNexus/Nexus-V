@@ -19,5 +19,5 @@
 - `setup.sh` — Automated setup script for environment configuration and database initialization.
 - `modules/` — Core application logic including API pullers, data processors, database layers, and graphing engines.
 - `configs/` — Configuration files for environment credentials, queries, and logging settings.
-- `docs/` — Project documentation, including the [Setup Guide](docs/setup_guide.md).
+- `docs/` — Project documentation, including the [Setup Guide](docs/setup.md).
 - `logs/` — Rotating output logs categorized by severity level.
