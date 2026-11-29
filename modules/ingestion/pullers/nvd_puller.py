@@ -8,7 +8,7 @@ from requests.adapters import HTTPAdapter
 from pathlib import Path
 from dotenv import load_dotenv
 from datetime import datetime, timezone, timedelta
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Generator, List, Dict, Optional
 
 class NVDFetcher:
@@ -58,13 +58,13 @@ class NVDFetcher:
 
     def fetch_batch(self, session: requests.Session, params: Dict[str, Any], start_index: int) -> List[Dict[str, Any]]:
         local_params = {**params, 'startIndex': start_index}
-
         max_retries = 5
+        
         for attempt in range(max_retries):
             try:
                 self._wait_for_rate_limit()
-
                 response = session.get(self.base_url, params=local_params, timeout=30)
+                
                 if response.status_code == 200:
                     return orjson.loads(response.content).get('vulnerabilities', [])
 
@@ -84,64 +84,44 @@ class NVDFetcher:
 
 
     def stream_raw_data(self, mode: str = 'lastmod', previous_days: int = 7) -> Generator[List[Dict[str, Any]], None, None]:
-            CHUNK_LIMIT = 2000
+        CHUNK_LIMIT = 2000
 
-            if mode == 'lastmod' and previous_days > 120:
-                raise ValueError("NVD API 2.0 restricts lastMod date ranges to a maximum of 120 days.")
+        if mode == 'lastmod' and previous_days > 120:
+            raise ValueError("NVD API 2.0 restricts lastMod date ranges to a maximum of 120 days.")
 
-            params: Dict[str, Any] = {'resultsPerPage': CHUNK_LIMIT, 'startIndex': 0}
+        params: Dict[str, Any] = {'resultsPerPage': CHUNK_LIMIT, 'startIndex': 0}
+        
+        if mode == 'lastmod':
+            now = datetime.now(timezone.utc)
+            params['lastModStartDate'] = (now - timedelta(days=previous_days)).strftime('%Y-%m-%dT%H:%M:%S.000')
+            params['lastModEndDate'] = now.strftime('%Y-%m-%dT%H:%M:%S.000')
+
+        with requests.Session() as session:
+            adapter = HTTPAdapter(pool_connections=self.max_workers, pool_maxsize=self.max_workers)
+            session.mount("https://", adapter)
+            session.headers.update({
+                'Accept-Encoding': 'gzip, deflate',
+                **({'apiKey': self.api_key} if self.api_key else {})
+            })
             
-            if mode == 'lastmod':
-                now = datetime.now(timezone.utc)
-                start_date = (now - timedelta(days=previous_days)).strftime('%Y-%m-%dT%H:%M:%S.000')
-                end_date = now.strftime('%Y-%m-%dT%H:%M:%S.000')
-                params['lastModStartDate'] = start_date
-                params['lastModEndDate'] = end_date
+            self._wait_for_rate_limit()
+            r = session.get(self.base_url, params=params, timeout=30)
+            r.raise_for_status()
+            
+            payload = orjson.loads(r.content)
+            total = payload.get('totalResults', 0)
+            
+            first_batch = payload.get('vulnerabilities', [])
+            if first_batch:
+                yield first_batch
+            
+            if total <= CHUNK_LIMIT:
+                return
 
-            with requests.Session() as session:
-                adapter = HTTPAdapter(pool_connections=self.max_workers, pool_maxsize=self.max_workers)
-                session.mount("https://", adapter)
-                session.headers.update({
-                    'Accept-Encoding': 'gzip, deflate',
-                    **({'apiKey': self.api_key} if self.api_key else {})
-                })
-                
-                self._wait_for_rate_limit()
-                r = session.get(self.base_url, params=params, timeout=30)
-                r.raise_for_status()
-                
-                payload = orjson.loads(r.content)
-                total = payload.get('totalResults', 0)
-                
-                first_batch = payload.get('vulnerabilities', [])
-                if first_batch:
-                    yield first_batch
-                
-                if total <= CHUNK_LIMIT:
-                    return
-
-                offsets = range(CHUNK_LIMIT, total, CHUNK_LIMIT)
-                
-                with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-                    offset_iter = iter(offsets)
-                    in_flight = set()
-                    
-                    for _ in range(min(self.max_workers * 2, total // CHUNK_LIMIT + 1)):
-                        try:
-                            off = next(offset_iter)
-                            in_flight.add(executor.submit(self.fetch_batch, session, params, off))
-                        except StopIteration:
-                            break
-
-                    while in_flight:
-                        done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
-                        for future in done:
-                            batch = future.result()
-                            try:
-                                off = next(offset_iter)
-                                in_flight.add(executor.submit(self.fetch_batch, session, params, off))
-                            except StopIteration:
-                                pass
-                            
-                            if batch:
-                                yield batch
+            offsets = range(CHUNK_LIMIT, total, CHUNK_LIMIT)
+            
+            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                futures = executor.map(lambda off: self.fetch_batch(session, params, off), offsets)
+                for batch in futures:
+                    if batch:
+                        yield batch

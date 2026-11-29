@@ -9,7 +9,7 @@ SQL_TEMPLATE="$CONFIG_DIR/mariadb_template.sql"
 VENV_DIR="$PROJECT_ROOT/.venv"
 REQUIREMENTS_FILE="$PROJECT_ROOT/requirements.txt"
 
-# Sanity check to ensure we are anchored to the real Nexus-V root
+# Sanity check to ensure  the script is anchored to the real Nexus-V root
 if [ ! -f "$PROJECT_ROOT/main.py" ] || [ ! -d "$CONFIG_DIR" ]; then
     echo "[!] Error: Could not locate main.py or configs/ relative to $PROJECT_ROOT."
     echo "    Ensure setup.sh remains inside the Nexus-V root directory."
@@ -19,7 +19,7 @@ fi
 echo "=== Nexus-V Interactive Setup ==="
 echo "[*] Target Project Directory: $PROJECT_ROOT"
 
-# 1. Prompt for DB credentials and NVD API Key BEFORE installing anything
+# Prompt for DB credentials and NVD API Key before installing anything
 echo ""
 echo "--- Please provide your database credentials and API key ---"
 read -rp "Enter MariaDB Host [localhost]: " DB_HOST
@@ -41,7 +41,7 @@ read -rp "Enter NVD API Key (leave blank for NONE): " NVD_KEY
 NVD_KEY=${NVD_KEY:-NONE}
 echo ""
 
-# 2. Write credentials to configs/db.env and configs/ak.env
+#Write credentials to configs/db.env and configs/ak.env
 cat > "$CONFIG_DIR/db.env" <<EOF
 DB_HOST=$DB_HOST
 DB_PORT=$DB_PORT
@@ -68,7 +68,7 @@ for example_file in "$CONFIG_DIR"/*.example; do
     fi
 done
 
-# 3. Virtual Environment & Requirements Installation
+# Virtual Environment & Requirements Installation
 if [ -d "$VENV_DIR" ]; then
     echo "[*] Found existing virtual environment (.venv)."
 else
@@ -87,7 +87,7 @@ else
     echo "[!] Warning: requirements.txt not found at $REQUIREMENTS_FILE"
 fi
 
-# 4. Initialize the MariaDB database schema automatically
+# Initialize the MariaDB database schema automatically
 if [ -f "$SQL_TEMPLATE" ]; then
     echo "[*] Running schema template from $SQL_TEMPLATE..."
     if [ -n "$DB_PASS" ]; then

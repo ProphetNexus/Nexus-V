@@ -14,14 +14,12 @@ class DatabasePool:
             cls._instance._initialize_pool()
         return cls._instance
 
-
     def _find_project_root(self) -> Path:
         current = Path(__file__).resolve().parent
         for path in [current] + list(current.parents):
             if (path / 'main.py').exists() and (path / 'configs').is_dir():
                 return path
         return Path(__file__).resolve().parent.parent.parent
-
 
     def _initialize_pool(self):
         root = self._find_project_root()
@@ -44,7 +42,6 @@ class DatabasePool:
             )
         except MySQLdb.Error as e:
             raise ConnectionError(f"Failed to initialize MySQL Connection Pool: {e}") from e
-
 
     def get_connection(self):
         try:

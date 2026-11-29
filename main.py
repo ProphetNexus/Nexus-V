@@ -35,10 +35,9 @@ def run_sync(sync_nvd=False, sync_mitre=False, mode='Full', days=None):
 
 def run_visualization():
     gm = Graph_Manager()
-    
     gm.make_graph(
-        query_type='volume_over_time', 
-        window_type='3-month'
+        query_type='top_affected_vendors', 
+        window_type='1-month'
     )
 
 if __name__ == "__main__":

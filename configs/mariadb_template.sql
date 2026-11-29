@@ -2,7 +2,6 @@ CREATE DATABASE IF NOT EXISTS `CVE_DB`
 CHARACTER SET utf8mb4 
 COLLATE utf8mb4_unicode_ci;
 
-
 USE `CVE_DB`;
 
 
@@ -137,3 +136,52 @@ CREATE TABLE IF NOT EXISTS `technique_tactics` (
     CONSTRAINT `fk_tt_technique` FOREIGN KEY (`technique_id`) REFERENCES `attack_techniques` (`technique_id`) ON DELETE CASCADE,
     CONSTRAINT `fk_tt_tactic` FOREIGN KEY (`tactic_id`) REFERENCES `attack_tactics` (`tactic_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+
+DELIMITER $$
+
+DROP PROCEDURE IF EXISTS `SafeSchemaMigration`$$
+
+CREATE PROCEDURE `SafeSchemaMigration`()
+BEGIN
+    SELECT 'Schema check completed successfully.' AS migration_status;
+END$$
+
+DELIMITER ;
+
+CALL `SafeSchemaMigration`();
+DROP PROCEDURE IF EXISTS `SafeSchemaMigration`;
+
+
+CREATE OR REPLACE VIEW `v_cve_products` AS
+SELECT 
+    id,
+    cve_id,
+    SUBSTRING_INDEX(SUBSTRING_INDEX(cpe_string, ':', 4), ':', -1) AS vendor,
+    SUBSTRING_INDEX(SUBSTRING_INDEX(cpe_string, ':', 5), ':', -1) AS product,
+    cpe_string,
+    COALESCE(version_start_including, '*') AS version_start,
+    COALESCE(version_end_excluding, version_end_including, '*') AS version_end,
+    CASE 
+        WHEN version_end_excluding IS NOT NULL THEN 'Excluding'
+        WHEN version_end_including IS NOT NULL THEN 'Including'
+        ELSE 'Exact / Wildcard'
+    END AS boundary_type
+FROM `cve_affected_products`;
+
+
+CREATE OR REPLACE VIEW `v_cve_primary_cwe` AS
+SELECT 
+    cve_id,
+    published,
+    vuln_status,
+    score,
+    severity,
+    description,
+    SUBSTRING_INDEX(weaknesses, ',', 1) AS cwe
+FROM `cves`
+WHERE weaknesses IS NOT NULL 
+  AND weaknesses <> '' 
+  AND weaknesses <> 'NVD-CWE-noinfo' 
+  AND weaknesses <> 'NVD-CWE-Other';

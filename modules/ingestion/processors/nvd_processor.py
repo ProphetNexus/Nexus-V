@@ -1,38 +1,5 @@
-from dataclasses import dataclass
 from typing import Any, List, Dict, Optional
 from concurrent.futures import ProcessPoolExecutor
-
-
-@dataclass(slots=True)
-class CVERecord:
-    cve_id: str
-    vuln_status: str
-    published: Optional[str]
-    last_modified: Optional[str]
-    cvss_version: str
-    score: Optional[float]
-    severity: str
-    cvss_vector: Optional[str]
-    exploitability_score: Optional[float]
-    impact_score: Optional[float]
-    cisa_kev_date: Optional[str]
-    cisa_action: Optional[str]
-    cisa_vulnerability_name: Optional[str]
-    source_identifier: str
-    source_type: str
-    description: str
-    weaknesses: str
-    references_urls: str
-
-    def to_tuple(self) -> tuple:
-        return (
-            self.cve_id, self.vuln_status, self.published, self.last_modified,
-            self.cvss_version, self.score, self.severity, self.cvss_vector,
-            self.exploitability_score, self.impact_score, self.cisa_kev_date,
-            self.cisa_action, self.cisa_vulnerability_name, self.source_identifier,
-            self.source_type, self.description, self.weaknesses, self.references_urls
-        )
-
 
 class NVDProcessor:
 
@@ -119,24 +86,12 @@ class NVDProcessor:
             last_modified = raw_mod.replace('T', ' ')[:19] if raw_mod else None
 
             return (
-                cve_id,
-                status,
-                published,
-                last_modified,
-                cvss_version,
-                score,
-                severity,
-                cvss_vector,
-                exploitability_score,
-                impact_score,
-                cve.get('cisaExploitAdd'),
-                cve.get('cisaRequiredAction'),
-                cve.get('cisaVulnerabilityName'),
-                cve.get('sourceIdentifier', 'NVD'),
-                cve.get('sourceType', 'Secondary'),
-                description,
-                weaknesses,
-                references_urls
+                cve_id, status, published, last_modified,
+                cvss_version, score, severity, cvss_vector,
+                exploitability_score, impact_score,
+                cve.get('cisaExploitAdd'), cve.get('cisaRequiredAction'), cve.get('cisaVulnerabilityName'),
+                cve.get('sourceIdentifier', 'NVD'), cve.get('sourceType', 'Secondary'),
+                description, weaknesses, references_urls
             )
         except Exception:
             return None
@@ -147,25 +102,23 @@ class NVDProcessor:
             cve = item['cve']
             cve_id = cve['id']
             configurations = cve.get('configurations')
-            product_records = []
             
-            if configurations:
-                cpes = [
-                    (
-                        cve_id,
-                        cpe_match['criteria'][:512],
-                        cpe_match.get('versionStartIncluding'),
-                        cpe_match.get('versionEndExcluding'),
-                        cpe_match.get('versionEndIncluding')
-                    )
-                    for config in configurations
-                    for node in config.get('nodes', ())
-                    for cpe_match in node.get('cpeMatch', ())
-                    if cpe_match.get('vulnerable', True) and 'criteria' in cpe_match
-                ]
-                if cpes:
-                    product_records.extend(cpes)
-            return product_records
+            if not configurations:
+                return []
+            
+            return [
+                (
+                    cve_id,
+                    cpe_match['criteria'][:512],
+                    cpe_match.get('versionStartIncluding'),
+                    cpe_match.get('versionEndExcluding'),
+                    cpe_match.get('versionEndIncluding')
+                )
+                for config in configurations
+                for node in config.get('nodes', ())
+                for cpe_match in node.get('cpeMatch', ())
+                if cpe_match.get('vulnerable', True) and 'criteria' in cpe_match
+            ]
         except Exception:
             return []
 
@@ -177,32 +130,24 @@ class NVDProcessor:
         chunk_size = max(1, len(vulnerabilities) // max_workers)
         chunks = [vulnerabilities[i:i + chunk_size] for i in range(0, len(vulnerabilities), chunk_size)]
 
-        combined_main = []
-        combined_products = []
+        combined_main, combined_products = [], []
 
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            futures = [executor.submit(self._worker_chunk, chunk) for chunk in chunks]
-            for future in futures:
-                res = future.result()
+            for res in executor.map(self._worker_chunk, chunks):
                 combined_main.extend(res['main'])
                 combined_products.extend(res['products'])
 
         return {'main': combined_main, 'products': combined_products}
 
-
     @staticmethod
     def _worker_chunk(chunk: List[Dict[str, Any]]) -> Dict[str, List[tuple]]:
         processor = NVDProcessor()
-        main_records = []
-        product_records = []
+        main_records, product_records = [], []
 
         for item in chunk:
-            main_res = processor._process_single_item(item)
-            if main_res:
+            if main_res := processor._process_single_item(item):
                 main_records.append(main_res)
-            
-            prod_res = processor._process_product_items(item)
-            if prod_res:
+            if prod_res := processor._process_product_items(item):
                 product_records.extend(prod_res)
 
         return {'main': main_records, 'products': product_records}

@@ -20,14 +20,20 @@ class Graph_Manager:
 
     def get_date_range(self, window_type):
         end_date = datetime.now()
-        mapping = {
-            "1-month": 1, 
-            "3-month": 3, 
-            "6-month": 6, 
-            "1-year": 12
-        }
-        months = mapping.get(window_type, 1)
-        start_date = end_date - relativedelta(months=months)
+        
+        # Dynamically parse weeks, months, or years from window_type string
+        if window_type.endswith("-week"):
+            val = int(window_type.split("-")[0])
+            start_date = end_date - relativedelta(weeks=val)
+        elif window_type.endswith("-month"):
+            val = int(window_type.split("-")[0])
+            start_date = end_date - relativedelta(months=val)
+        elif window_type.endswith("-year"):
+            val = int(window_type.split("-")[0])
+            start_date = end_date - relativedelta(years=val)
+        else:
+            start_date = end_date - relativedelta(months=1)
+            
         return start_date.strftime('%Y-%m-%d %H:%M:%S'), end_date.strftime('%Y-%m-%d %H:%M:%S')
 
 
@@ -45,21 +51,25 @@ class Graph_Manager:
                 
                 resolved_graph_type = graph_type or params.get('graph_type', 'line')
                 
-                # Resolve the smoothing window value first
-                if smooth is not None:
-                    resolved_smooth = smooth
-                elif isinstance(params.get('smoothing_window'), dict):
-                    resolved_smooth = params.get('smoothing_window').get(window_type, 5)
-                elif 'smoothing_window' in params:
-                    resolved_smooth = params.get('smoothing_window')
-                else:
-                    smoothing_map = {
-                        '1-month': 3,
-                        '3-month': 7,
-                        '6-month': 14,
-                        '1-year': 30
-                    }
-                    resolved_smooth = smoothing_map.get(window_type, 5)
+                resolved_smooth = None
+                if resolved_graph_type in ('line', 'area'):
+                    if smooth is not None:
+                        resolved_smooth = smooth
+                    elif isinstance(params.get('smoothing_window'), dict):
+                        resolved_smooth = params.get('smoothing_window').get(window_type, 5)
+                    elif 'smoothing_window' in params:
+                        resolved_smooth = params.get('smoothing_window')
+                    else:
+                        smoothing_map = {
+                            '1-week': 1,
+                            '2-week': 2,
+                            '3-week': 3,
+                            '1-month': 3,
+                            '3-month': 7,
+                            '6-month': 14,
+                            '1-year': 30
+                        }
+                        resolved_smooth = smoothing_map.get(window_type, 5)
 
                 # Build a dynamic title that includes both the window type and smoothing value
                 base_title = params.get('title')

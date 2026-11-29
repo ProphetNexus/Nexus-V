@@ -92,10 +92,16 @@ class Make_Graph:
                                      title=title,
                                      labels={x: x_label, y: y_label},
                                      color=color,
-                                     color_discrete_map=color_map)
+                                     color_discrete_map=color_map,
+                                     hover_data={
+                                         'cve_id': True,
+                                         'published': True,
+                                         x: True,
+                                         y: True,
+                                         'severity': True
+                                     })
                 case _:
                     raise ValueError(f"Unknown graph type: {graph_type}")
-            fig.write_html("my_plot.html")
             fig.show()
         except Exception as e:
             raise RuntimeError(f"Plotting failed for {graph_type}: {e}")

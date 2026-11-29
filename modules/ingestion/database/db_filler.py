@@ -7,6 +7,29 @@ class Upsert:
     def __init__(self, db_pool):
         self.db_pool = db_pool
 
+    def _execute_batched(self, cursor, sql: str, dataset_list: List[List[tuple]], label: str):
+        for chunk_data in dataset_list:
+            stack = [chunk_data]
+            while stack:
+                current = stack.pop()
+                if not current:
+                    continue
+                try:
+                    cursor.executemany(sql, current)
+                except MySQLdb.Error as err:
+                    errno = err.args[0] if err.args else None
+                    msg = err.args[1] if len(err.args) > 1 else str(err)
+
+                    if errno in (1213, 1205):
+                        time.sleep(0.3)
+                        stack.append(current)
+                        continue
+                    if len(current) == 1:
+                        raise ValueError(f"Database rejected record in {label}: {msg}") from err
+                    
+                    mid = len(current) // 2
+                    stack.append(current[mid:])
+                    stack.append(current[:mid])
 
     def process_and_save(self, batch_data: Dict[str, List[tuple]]):
         if not batch_data or not batch_data.get('main'):
@@ -51,48 +74,19 @@ class Upsert:
             """
 
             cves = batch_data.get('main', [])
-            cve_chunk_size = 2000
-            chunked_cves = [cves[i:i + cve_chunk_size] for i in range(0, len(cves), cve_chunk_size)] if cves else []
-
             products = batch_data.get('products', [])
-            product_chunk_size = 2000
-            chunked_products = [products[i:i + product_chunk_size] for i in range(0, len(products), product_chunk_size)] if products else []
+            
+            chunked_cves = [cves[i:i + 2000] for i in range(0, len(cves), 2000)] if cves else []
+            chunked_products = [products[i:i + 2000] for i in range(0, len(products), 2000)] if products else []
 
-            tasks = []
             if chunked_cves:
-                tasks.append((cve_sql, chunked_cves, "CVEs"))
+                label = "CVEs"
+                self._execute_batched(cursor, cve_sql, chunked_cves, label)
             if chunked_products:
-                tasks.append((cpe_sql, chunked_products, "Products"))
-
-            for sql, dataset_list, label in tasks:
-                for chunk_data in dataset_list:
-                    stack = [chunk_data]
-                    
-                    while stack:
-                        current_chunk = stack.pop()
-                        if not current_chunk:
-                            continue
-                            
-                        try:
-                            cursor.executemany(sql, current_chunk)
-                        except MySQLdb.Error as err:
-                            errno = err.args[0] if err.args else None
-                            msg = err.args[1] if len(err.args) > 1 else str(err)
-
-                            if errno in (1213, 1205):
-                                time.sleep(0.5)
-                                stack.append(current_chunk)
-                                continue
-                                
-                            if len(current_chunk) == 1:
-                                raise ValueError(f"Database rejected record in {label} (ID: {current_chunk[0][0]}): {msg}") from err
-                            
-                            mid = len(current_chunk) // 2
-                            stack.append(current_chunk[mid:])
-                            stack.append(current_chunk[:mid])
+                label = "Products"
+                self._execute_batched(cursor, cpe_sql, chunked_products, label)
 
             conn.commit()
-
         except Exception as e:
             if conn:
                 conn.rollback()
@@ -102,7 +96,6 @@ class Upsert:
                 cursor.close()
             if conn:
                 conn.close()
-
 
     def save_mitre_framework(self, data: Dict[str, List[tuple]]):
         if not data or not data.get('tactics'):
@@ -135,27 +128,7 @@ class Upsert:
             ]
 
             for sql, dataset_list, label in tasks:
-                for chunk_data in dataset_list:
-                    stack = [chunk_data]
-                    while stack:
-                        current = stack.pop()
-                        if not current:
-                            continue
-                        try:
-                            cursor.executemany(sql, current)
-                        except MySQLdb.Error as err:
-                            errno = err.args[0] if err.args else None
-                            msg = err.args[1] if len(err.args) > 1 else str(err)
-
-                            if errno in (1213, 1205):
-                                time.sleep(0.2)
-                                stack.append(current)
-                                continue
-                            if len(current) == 1:
-                                raise ValueError(f"MITRE framework record rejected for {label}: {msg}") from err
-                            mid = len(current) // 2
-                            stack.append(current[mid:])
-                            stack.append(current[:mid])
+                self._execute_batched(cursor, sql, dataset_list, label)
 
             conn.commit()
         except Exception as e:
