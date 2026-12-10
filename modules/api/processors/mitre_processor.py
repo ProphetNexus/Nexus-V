@@ -1,6 +1,6 @@
 from typing import Dict, List, Any, Tuple, Optional
 
-class MITREProcessor:
+class mitre_processor:
 
     def process_matrix(self, data: Dict[str, Any]) -> Dict[str, List[Tuple[Any, ...]]]:
         tactics: List[Tuple[Any, ...]] = []

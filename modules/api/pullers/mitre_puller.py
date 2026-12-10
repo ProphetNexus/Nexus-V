@@ -1,7 +1,7 @@
 import requests
 from typing import Dict, List, Any, Generator, Optional
 
-class MITREFetcher:
+class mitre_puller:
 
     def __init__(self):
         self.matrix_urls = {

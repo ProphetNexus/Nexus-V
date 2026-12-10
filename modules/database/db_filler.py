@@ -1,9 +1,9 @@
-from typing import List, Dict
 import time
+from typing import Dict, List
 import MySQLdb
 
-class Upsert:
 
+class Upsert:
     def __init__(self, db_pool):
         self.db_pool = db_pool
 
@@ -26,13 +26,13 @@ class Upsert:
                         continue
                     if len(current) == 1:
                         raise ValueError(f"Database rejected record in {label}: {msg}") from err
-                    
+
                     mid = len(current) // 2
                     stack.append(current[mid:])
                     stack.append(current[:mid])
 
     def process_and_save(self, batch_data: Dict[str, List[tuple]]):
-        if not batch_data or not batch_data.get('main'):
+        if not batch_data or not batch_data.get("main"):
             return
 
         conn = None
@@ -73,11 +73,13 @@ class Upsert:
                 ) VALUES (%s, %s, %s, %s, %s)
             """
 
-            cves = batch_data.get('main', [])
-            products = batch_data.get('products', [])
-            
-            chunked_cves = [cves[i:i + 2000] for i in range(0, len(cves), 2000)] if cves else []
-            chunked_products = [products[i:i + 2000] for i in range(0, len(products), 2000)] if products else []
+            cves = batch_data.get("main", [])
+            products = batch_data.get("products", [])
+
+            chunked_cves = [cves[i : i + 2000] for i in range(0, len(cves), 2000)] if cves else []
+            chunked_products = (
+                [products[i : i + 2000] for i in range(0, len(products), 2000)] if products else []
+            )
 
             if chunked_cves:
                 label = "CVEs"
@@ -90,7 +92,7 @@ class Upsert:
         except Exception as e:
             if conn:
                 conn.rollback()
-            raise RuntimeError(f"NVD Data Persistence failed during {label} processing") from e
+            raise RuntimeError(f"NVD Data Persistence failed during {label} processing: {e}") from e
         finally:
             if cursor:
                 cursor.close()
@@ -98,12 +100,12 @@ class Upsert:
                 conn.close()
 
     def save_mitre_framework(self, data: Dict[str, List[tuple]]):
-        if not data or not data.get('tactics'):
+        if not data or not data.get("tactics"):
             return
 
         conn = None
         cursor = None
-        label = "Initialization"
+        stage = "Initialization"
         try:
             conn = self.db_pool.get_connection()
             cursor = conn.cursor()
@@ -118,23 +120,26 @@ class Upsert:
                 VALUES (%s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE `name`=VALUES(`name`), `description`=VALUES(`description`), `url`=VALUES(`url`), `parent_technique_id`=VALUES(`parent_technique_id`)
             """
-            map_sql = "INSERT IGNORE INTO `technique_tactics` (`technique_id`, `tactic_id`) VALUES (%s, %s)"
+            map_sql = (
+                "INSERT IGNORE INTO `technique_tactics` (`technique_id`, `tactic_id`) VALUES (%s, %s)"
+            )
 
             tasks = [
-                (tactic_sql, [data.get('tactics', [])], "Tactics"),
-                (tech_sql, [data.get('techniques', [])], "Techniques"),
-                (tech_sql, [data.get('sub_techniques', [])], "Sub-Techniques"),
-                (map_sql, [data.get('mappings', [])], "Mappings")
+                (tactic_sql, [data.get("tactics", [])], "Tactics"),
+                (tech_sql, [data.get("techniques", [])], "Techniques"),
+                (tech_sql, [data.get("sub_techniques", [])], "Sub-Techniques"),
+                (map_sql, [data.get("mappings", [])], "Mappings"),
             ]
 
             for sql, dataset_list, label in tasks:
+                stage = label
                 self._execute_batched(cursor, sql, dataset_list, label)
 
             conn.commit()
         except Exception as e:
             if conn:
                 conn.rollback()
-            raise RuntimeError(f"MITRE ATT&CK Framework sync failed at {label} stage") from e
+            raise RuntimeError(f"MITRE ATT&CK Framework sync failed at {stage} stage: {e}") from e
         finally:
             if cursor:
                 cursor.close()

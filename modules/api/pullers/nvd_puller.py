@@ -11,12 +11,12 @@ from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Generator, List, Dict, Optional
 
-class NVDFetcher:
+class nvd_puller:
 
     def __init__(self):
-        self.root = self._find_project_root()
-        self.key_path = self.root / 'configs' / 'ak.env'
-        self.api_key = self._get_api_key()
+        self.config_path = None
+        self.root_path = Path(__file__).resolve().parent.parent.parent.parent
+        self.api_key = self._load_config()
         self._rate_lock = threading.Lock()
         self._last_request_time = 0.0
         
@@ -29,22 +29,17 @@ class NVDFetcher:
         
         self.base_url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
-
-    def _find_project_root(self) -> Path:
-        current = Path(__file__).resolve().parent
-        for path in [current] + list(current.parents):
-            if (path / 'main.py').exists() and (path / 'configs').is_dir():
-                return path
-        return Path(__file__).resolve().parent.parent.parent
-
-
-    def _get_api_key(self) -> Optional[str]:
-        if self.key_path.exists():
-            load_dotenv(dotenv_path=self.key_path, override=True)
-            apikey = os.getenv("NVD_API_KEY")
-            return apikey.strip() if apikey and apikey.upper() != "NONE" else None
+    def _load_config(self) -> Optional[str]:
+        try:
+            if self.config_path is None:
+                self.config_path = self.root_path / 'configs' / 'ak.env'
+            if self.config_path.exists():
+                load_dotenv(dotenv_path=self.config_path, override=True)
+                api_key = os.getenv("NVD_API_KEY")
+                return api_key.strip() if api_key and api_key.upper() != "NONE" else None
+        except Exception as e:
+            raise RuntimeError(f"Error loading configuration: {e}")
         return None
-
 
     def _wait_for_rate_limit(self):
         with self._rate_lock:
@@ -55,20 +50,20 @@ class NVDFetcher:
                 time.sleep(wait_time + random.uniform(0.02, 0.08))
             self._last_request_time = time.monotonic()
 
-
-    def fetch_batch(self, session: requests.Session, params: Dict[str, Any], start_index: int) -> List[Dict[str, Any]]:
+    def _fetch_batch(self, session: requests.Session, params: Dict[str, Any], start_index: int) -> List[Dict[str, Any]]:
         local_params = {**params, 'startIndex': start_index}
         max_retries = 5
         
         for attempt in range(max_retries):
             try:
                 self._wait_for_rate_limit()
-                response = session.get(self.base_url, params=local_params, timeout=30)
+                headers = {"apiKey": self.api_key} if self.api_key else {}
+                response = session.get(self.base_url, headers=headers, params=local_params, timeout=30)
                 
                 if response.status_code == 200:
                     return orjson.loads(response.content).get('vulnerabilities', [])
 
-                if response.status_code in {429, 500, 502, 503, 504}:
+                if response.status_code in {403, 429, 500, 502, 503, 504}:
                     retry_after = float(response.headers.get('Retry-After', 6))
                     backoff = (2 ** attempt) + retry_after + random.uniform(0.1, 0.5)
                     time.sleep(backoff)
@@ -82,19 +77,19 @@ class NVDFetcher:
 
         raise RuntimeError(f"Failed to fetch NVD batch at startIndex={start_index} after {max_retries} retries.")
 
-
-    def stream_raw_data(self, mode: str = 'lastmod', previous_days: int = 7) -> Generator[List[Dict[str, Any]], None, None]:
-        CHUNK_LIMIT = 2000
+    def stream_raw_data(self, mode: str = 'lastmod', previous_days: int = 0) -> Generator[List[Dict[str, Any]], None, None]:
+        chunk_size = 2000
+        params: Dict[str, Any] = {'resultsPerPage': chunk_size, 'startIndex': 0}
 
         if mode == 'lastmod' and previous_days > 120:
             raise ValueError("NVD API 2.0 restricts lastMod date ranges to a maximum of 120 days.")
 
-        params: Dict[str, Any] = {'resultsPerPage': CHUNK_LIMIT, 'startIndex': 0}
         
         if mode == 'lastmod':
             now = datetime.now(timezone.utc)
             params['lastModStartDate'] = (now - timedelta(days=previous_days)).strftime('%Y-%m-%dT%H:%M:%S.000')
             params['lastModEndDate'] = now.strftime('%Y-%m-%dT%H:%M:%S.000')
+
 
         with requests.Session() as session:
             adapter = HTTPAdapter(pool_connections=self.max_workers, pool_maxsize=self.max_workers)
@@ -105,7 +100,8 @@ class NVDFetcher:
             })
             
             self._wait_for_rate_limit()
-            r = session.get(self.base_url, params=params, timeout=30)
+            headers = {"apiKey": self.api_key} if self.api_key else {}
+            r = session.get(self.base_url, headers=headers, params=params, timeout=30)
             r.raise_for_status()
             
             payload = orjson.loads(r.content)
@@ -115,13 +111,13 @@ class NVDFetcher:
             if first_batch:
                 yield first_batch
             
-            if total <= CHUNK_LIMIT:
+            if total <= chunk_size:
                 return
 
-            offsets = range(CHUNK_LIMIT, total, CHUNK_LIMIT)
+            offsets = range(chunk_size, total, chunk_size)
             
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-                futures = executor.map(lambda off: self.fetch_batch(session, params, off), offsets)
+                futures = executor.map(lambda off: self._fetch_batch(session, params, off), offsets)
                 for batch in futures:
                     if batch:
                         yield batch

@@ -1,12 +1,12 @@
 import sys
 import time
 from modules.logger import log_manager
-from modules.ingestion.database.db_pool import DatabasePool
-from modules.ingestion.database.db_filler import Upsert
-from modules.ingestion.pullers.nvd_puller import NVDFetcher
-from modules.ingestion.processors.nvd_processor import NVDProcessor
-from modules.ingestion.pullers.mitre_puller import MITREFetcher
-from modules.ingestion.processors.mitre_processor import MITREProcessor
+from modules.database.db_pool import DatabasePool
+from modules.database.db_filler import Upsert
+from modules.api.pullers.nvd_puller import nvd_puller
+from modules.api.processors.nvd_processor import nvd_processor
+from modules.api.pullers.mitre_puller import mitre_puller
+from modules.api.processors.mitre_processor import mitre_processor
 
 class APIManager:
 
@@ -14,11 +14,11 @@ class APIManager:
         self.logger = log_manager()
         try:
             self.db_pool = DatabasePool()
-            self.nvd_fetcher = NVDFetcher()
-            self.nvd_processor = NVDProcessor()
+            self.nvd_puller = nvd_puller()
+            self.nvd_processor = nvd_processor()
             
-            self.mitre_fetcher = MITREFetcher()
-            self.mitre_processor = MITREProcessor()
+            self.mitre_puller = mitre_puller()
+            self.mitre_processor = mitre_processor()
             
             self.filler = Upsert(self.db_pool)
         except Exception as e:
@@ -31,12 +31,12 @@ class APIManager:
         self.logger.log_info(f"NVD Sync Started | Mode: {mode.upper()} | Days: {days}")
 
         try:
-            for raw_batch in self.nvd_fetcher.stream_raw_data(mode=mode, previous_days=days):
+            for raw_batch in self.nvd_puller.stream_raw_data(mode=mode, previous_days=days):
                 processed_batch = self.nvd_processor.process_batch(raw_batch)
-                del raw_batch  # Explicitly free raw JSON memory before database insert
+                del raw_batch
 
                 self.filler.process_and_save(processed_batch)
-                del processed_batch  # Explicitly free processed tuples memory
+                del processed_batch  
 
             duration = round((time.time() - start_time) / 60, 2)
             self.logger.log_info(f"NVD Sync Completed Successfully in {duration} minutes.")
@@ -51,7 +51,7 @@ class APIManager:
     def run_mitre_sync(self):
         self.logger.log_info("Starting MITRE ATT&CK Framework Full Refresh...")
         try:
-            for raw_matrix in self.mitre_fetcher.fetch_raw_matrices():
+            for raw_matrix in self.mitre_puller.fetch_raw_matrices():
                 processed_batch = self.mitre_processor.process_matrix(raw_matrix)
                 del raw_matrix
                 
@@ -62,9 +62,3 @@ class APIManager:
         except Exception as e:
             self.logger.log_error(f"MITRE Sync Failed: {e}")
             sys.exit(1)
-
-
-if __name__ == "__main__":
-    manager = APIManager()
-    manager.run_mitre_sync()
-    manager.run_nvd_sync(mode='lastmod', days=120)

@@ -1,7 +1,7 @@
 from typing import Any, List, Dict, Optional
 from concurrent.futures import ProcessPoolExecutor
 
-class NVDProcessor:
+class nvd_processor:
 
     CVSS_VERSIONS = (
         ('cvssMetricV40', 'V4.0'), ('cvssMetricV31', 'V3.1'),
@@ -141,7 +141,7 @@ class NVDProcessor:
 
     @staticmethod
     def _worker_chunk(chunk: List[Dict[str, Any]]) -> Dict[str, List[tuple]]:
-        processor = NVDProcessor()
+        processor = nvd_processor()
         main_records, product_records = [], []
 
         for item in chunk:
