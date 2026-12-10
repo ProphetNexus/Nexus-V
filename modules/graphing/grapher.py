@@ -5,7 +5,6 @@ import yaml
 
 class make_graphs:
     def __init__(self, config_path=None):
-        # modules/graphing/grapher.py -> parents[2] is project root
         self.root_path = Path(__file__).resolve().parents[2]
         self.config_path = (
             Path(config_path) if config_path else self.root_path / "configs" / "graphs.conf"
