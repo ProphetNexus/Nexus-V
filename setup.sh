@@ -9,7 +9,15 @@ SQL_TEMPLATE="$CONFIG_DIR/mariadb_template.sql"
 VENV_DIR="$PROJECT_ROOT/.venv"
 REQUIREMENTS_FILE="$PROJECT_ROOT/requirements.txt"
 
-# Sanity check to ensure  the script is anchored to the real Nexus-V root
+TMP_CNF=""
+TMP_SQL=""
+cleanup() {
+    [ -n "${TMP_CNF:-}" ] && [ -f "$TMP_CNF" ] && rm -f "$TMP_CNF"
+    [ -n "${TMP_SQL:-}" ] && [ -f "$TMP_SQL" ] && rm -f "$TMP_SQL"
+}
+trap cleanup EXIT
+
+# Sanity check to ensure the script is anchored to the real Nexus-V root
 if [ ! -f "$PROJECT_ROOT/main.py" ] || [ ! -d "$CONFIG_DIR" ]; then
     echo "[!] Error: Could not locate main.py or configs/ relative to $PROJECT_ROOT."
     echo "    Ensure setup.sh remains inside the Nexus-V root directory."
@@ -31,6 +39,11 @@ DB_PORT=${DB_PORT:-3306}
 read -rp "Enter MariaDB Database Name [CVE_DB]: " DB_NAME
 DB_NAME=${DB_NAME:-CVE_DB}
 
+if [[ ! "$DB_NAME" =~ ^[a-zA-Z0-9_]+$ ]]; then
+    echo "[!] Error: Database name must contain only letters, numbers, and underscores."
+    exit 1
+fi
+
 read -rp "Enter MariaDB Username [root]: " DB_USER
 DB_USER=${DB_USER:-root}
 
@@ -41,18 +54,18 @@ read -rp "Enter NVD API Key (leave blank for NONE): " NVD_KEY
 NVD_KEY=${NVD_KEY:-NONE}
 echo ""
 
-#Write credentials to configs/db.env and configs/ak.env
+# Write credentials to configs/db.env and configs/ak.env
 cat > "$CONFIG_DIR/db.env" <<EOF
-DB_HOST=$DB_HOST
-DB_PORT=$DB_PORT
-DB_NAME=$DB_NAME
-DB_USER=$DB_USER
-DB_PASSWORD=$DB_PASS
+DB_HOST="$DB_HOST"
+DB_PORT="$DB_PORT"
+DB_NAME="$DB_NAME"
+DB_USER="$DB_USER"
+DB_PASSWORD="$DB_PASS"
 EOF
 chmod 600 "$CONFIG_DIR/db.env"
 
 cat > "$CONFIG_DIR/ak.env" <<EOF
-NVD_API_KEY=$NVD_KEY
+NVD_API_KEY="$NVD_KEY"
 EOF
 chmod 600 "$CONFIG_DIR/ak.env"
 
@@ -73,10 +86,14 @@ if [ -d "$VENV_DIR" ]; then
     echo "[*] Found existing virtual environment (.venv)."
 else
     echo "[*] Creating virtual environment (.venv)..."
-    python3 -m venv "$VENV_DIR"
+    if ! python3 -m venv "$VENV_DIR"; then
+        echo "[!] Error: Failed to create virtual environment. Ensure python3-venv is installed."
+        exit 1
+    fi
 fi
 
 echo "[*] Activating virtual environment and installing dependencies..."
+# shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 pip install --upgrade pip --quiet
 
@@ -87,15 +104,32 @@ else
     echo "[!] Warning: requirements.txt not found at $REQUIREMENTS_FILE"
 fi
 
-# Initialize the MariaDB database schema automatically
+# Initialize the MariaDB database schema automatically using the chosen DB_NAME
 if [ -f "$SQL_TEMPLATE" ]; then
-    echo "[*] Running schema template from $SQL_TEMPLATE..."
-    if [ -n "$DB_PASS" ]; then
-        mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" < "$SQL_TEMPLATE" 2>/dev/null || true
+    if command -v mysql >/dev/null 2>&1; then
+        echo "[*] Running schema template for database '$DB_NAME'..."
+        TMP_CNF="$(mktemp)"
+        TMP_SQL="$(mktemp)"
+        chmod 600 "$TMP_CNF" "$TMP_SQL"
+
+        cat > "$TMP_CNF" <<EOF
+[client]
+host=$DB_HOST
+port=$DB_PORT
+user=$DB_USER
+password=$DB_PASS
+EOF
+
+        sed "s/\`CVE_DB\`/\`$DB_NAME\`/g" "$SQL_TEMPLATE" > "$TMP_SQL"
+
+        if mysql --defaults-extra-file="$TMP_CNF" < "$TMP_SQL"; then
+            echo "[+] Database '$DB_NAME' schema initialization completed."
+        else
+            echo "[!] Warning: Schema initialization returned a non-zero exit code. Check MariaDB connection/privileges."
+        fi
     else
-        mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" < "$SQL_TEMPLATE" 2>/dev/null || true
+        echo "[!] Warning: 'mysql' client not found; skipping automatic schema import."
     fi
-    echo "[+] Database schema initialization step completed."
 else
     echo "[!] Warning: SQL template not found at $SQL_TEMPLATE"
 fi

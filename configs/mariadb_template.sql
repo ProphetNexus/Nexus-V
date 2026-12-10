@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS `CVE_DB` 
-CHARACTER SET utf8mb4 
+CREATE DATABASE IF NOT EXISTS `CVE_DB`
+CHARACTER SET utf8mb4
 COLLATE utf8mb4_unicode_ci;
 
 USE `CVE_DB`;
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS `cves` (
     `cisa_vulnerability_name` VARCHAR(255),
     `source_identifier` VARCHAR(255),
     `source_type` VARCHAR(50),
-    `description` LONGTEXT, 
+    `description` LONGTEXT,
     `weaknesses` TEXT,
     `references_urls` TEXT,
     `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -38,8 +38,8 @@ CREATE TABLE IF NOT EXISTS `cve_affected_products` (
     `cve_id` VARCHAR(25) NOT NULL,
     `cpe_string` VARCHAR(512) NOT NULL,
     `version_start_including` VARCHAR(100),
-    `version_end_excluding`   VARCHAR(100),
-    `version_end_including`   VARCHAR(100),
+    `version_end_excluding` VARCHAR(100),
+    `version_end_including` VARCHAR(100),
     `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT `fk_cve_id` FOREIGN KEY (`cve_id`) REFERENCES `cves` (`cve_id`) ON DELETE CASCADE,
     UNIQUE KEY `unique_cve_product` (`cve_id`, `cpe_string`(255)),
@@ -136,3 +136,34 @@ CREATE TABLE IF NOT EXISTS `technique_tactics` (
     CONSTRAINT `fk_tt_technique` FOREIGN KEY (`technique_id`) REFERENCES `attack_techniques` (`technique_id`) ON DELETE CASCADE,
     CONSTRAINT `fk_tt_tactic` FOREIGN KEY (`tactic_id`) REFERENCES `attack_tactics` (`tactic_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE OR REPLACE VIEW `v_cve_products` AS
+SELECT
+    `id`,
+    `cve_id`,
+    SUBSTRING_INDEX(SUBSTRING_INDEX(`cpe_string`, ':', 4), ':', -1) AS `vendor`,
+    SUBSTRING_INDEX(SUBSTRING_INDEX(`cpe_string`, ':', 5), ':', -1) AS `product`,
+    `cpe_string`,
+    `version_start_including` AS `version_start`,
+    COALESCE(`version_end_excluding`, `version_end_including`) AS `version_end`,
+    CASE
+        WHEN `version_end_excluding` IS NOT NULL THEN 'excluding'
+        WHEN `version_end_including` IS NOT NULL THEN 'including'
+        ELSE NULL
+    END AS `boundary_type`
+FROM `cve_affected_products`;
+
+
+CREATE OR REPLACE VIEW `v_cve_primary_cwe` AS
+SELECT
+    `cve_id`,
+    TRIM(SUBSTRING_INDEX(`weaknesses`, ',', 1)) AS `cwe`,
+    `published`,
+    `score`,
+    `severity`,
+    `description`,
+    `vuln_status`
+FROM `cves`
+WHERE `weaknesses` IS NOT NULL
+  AND TRIM(`weaknesses`) <> '';
