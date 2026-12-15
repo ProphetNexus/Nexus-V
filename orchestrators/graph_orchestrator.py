@@ -59,11 +59,11 @@ class Graph_Manager:
             resolved_smooth = None
             if resolved_graph_type in ("line", "area"):
                 if smooth is not None:
-                    resolved_smooth = smooth
+                    raw_smooth = int(smooth)
                 elif isinstance(params.get("smoothing_window"), dict):
-                    resolved_smooth = params.get("smoothing_window").get(window_type, 5)
+                    raw_smooth = int(params.get("smoothing_window").get(window_type, 1))
                 elif "smoothing_window" in params:
-                    resolved_smooth = params.get("smoothing_window")
+                    raw_smooth = int(params.get("smoothing_window"))
                 else:
                     smoothing_map = {
                         "1-week": 1,
@@ -74,7 +74,10 @@ class Graph_Manager:
                         "6-month": 14,
                         "1-year": 30,
                     }
-                    resolved_smooth = smoothing_map.get(window_type, 5)
+                    raw_smooth = int(smoothing_map.get(window_type, 1))
+
+                if raw_smooth > 1:
+                    resolved_smooth = raw_smooth
 
             base_title = params.get("title")
             if resolved_smooth:
