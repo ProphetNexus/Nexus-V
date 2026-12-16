@@ -1,6 +1,5 @@
 ### `ingestion_process.md`
 
-```markdown
 # Ingestion Process: Step-by-Step Workflow
 
 This document outlines the technical process for how Nexus-V pulls security data from external APIs, persists it into MariaDB, and exposes both on-demand syncs and analytics queries across the CLI and Flask web UI.
