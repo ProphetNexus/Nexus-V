@@ -86,6 +86,7 @@ if [ ! -f "$CONFIG_DIR/ui.conf" ]; then
 ui:
   host: "127.0.0.1"
   port: 5000
+  debug: false
   ssl_cert: ""
   ssl_key: ""
 EOF

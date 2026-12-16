@@ -76,12 +76,41 @@ def run_sync(
             manager.close()
 
 
-def run_ui(host: Optional[str] = None, port: Optional[int] = None, debug: bool = False) -> None:
-    logger = log_manager()
-    log_dir = logger.log_path
-    cfg_host, cfg_port, cfg_ssl_context = get_ui_config()
+def _resolve_ui_runtime(
+    host: Optional[str] = None,
+    port: Optional[int] = None,
+    debug: Optional[bool] = None,
+):
+    ui_cfg = get_ui_config()
+    if isinstance(ui_cfg, dict):
+        cfg_host = ui_cfg.get("host", "127.0.0.1")
+        cfg_port = ui_cfg.get("port", 5000)
+        cfg_ssl_context = ui_cfg.get("ssl_context", None)
+        cfg_debug = bool(ui_cfg.get("debug", False))
+    else:
+        cfg_host = ui_cfg[0]
+        cfg_port = ui_cfg[1]
+        cfg_ssl_context = ui_cfg[2]
+        cfg_debug = bool(ui_cfg[3]) if len(ui_cfg) > 3 else False
+
     bind_host = host or cfg_host
     bind_port = port or cfg_port
+    debug_enabled = cfg_debug if debug is None else debug
+    return bind_host, bind_port, cfg_ssl_context, debug_enabled
+
+
+def run_ui(
+    host: Optional[str] = None,
+    port: Optional[int] = None,
+    debug: Optional[bool] = None,
+) -> None:
+    logger = log_manager()
+    log_dir = logger.log_path
+    bind_host, bind_port, cfg_ssl_context, debug_enabled = _resolve_ui_runtime(
+        host=host,
+        port=port,
+        debug=debug,
+    )
     scheme = "https" if cfg_ssl_context else "http"
     try:
         print(f"\n[Nexus-V]: Starting Flask UI at {scheme}://{bind_host}:{bind_port}")
@@ -89,8 +118,8 @@ def run_ui(host: Optional[str] = None, port: Optional[int] = None, debug: bool =
             host=bind_host,
             port=bind_port,
             ssl_context=cfg_ssl_context,
-            debug=debug,
-            use_reloader=debug,
+            debug=debug_enabled,
+            use_reloader=debug_enabled,
         )
     except KeyboardInterrupt:
         print("\n[Nexus-V]: Flask UI stopped (interrupted by user).")
@@ -267,7 +296,7 @@ def run_interactive_menu() -> None:
         elif choice == "2":
             _run_db_sync_menu()
         elif choice == "3":
-            run_ui(debug=False)
+            run_ui(debug=None)
         else:
             print("Invalid option. Choose 1, 2, 3, or q.")
 
@@ -290,10 +319,20 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=None,
         help="Override listen port for the Flask web UI",
     )
-    parser.add_argument(
+    debug_group = parser.add_mutually_exclusive_group()
+    debug_group.add_argument(
         "--debug",
+        dest="debug",
         action="store_true",
+        default=None,
         help="Enable Flask debug mode when running the web UI",
+    )
+    debug_group.add_argument(
+        "--no-debug",
+        dest="debug",
+        action="store_false",
+        default=None,
+        help="Disable Flask debug mode even if enabled in ui.conf",
     )
     return parser.parse_args(argv)
 
