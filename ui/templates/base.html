@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Nexus-V | Threat Intelligence{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    {% block head_scripts %}
+    <script src="https://cdn.plot.ly/plotly-4.3.1.min.js" charset="utf-8"></script>
+    {% endblock %}
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-accent">NEXUS-V</span>
+            <span class="brand-sub">Vulnerability &amp; Threat Intelligence</span>
+        </div>
+        <nav class="nav-links">
+            <a href="{{ url_for('index') }}" class="{% if active_page == 'dashboard' %}active{% endif %}">Dashboard</a>
+            <a href="{{ url_for('settings') }}" class="{% if active_page == 'settings' %}active{% endif %}">Settings</a>
+        </nav>
+    </header>
+
+    <main class="container">
+        {% block content %}{% endblock %}
+    </main>
+
+    {% block body_scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+
+{% block title %}Nexus-V | Dashboard{% endblock %}
+
+{% block content %}
+<section class="controls-card">
+    <div class="control-group">
+        <label for="graph-select">Visualization</label>
+        <select id="graph-select">
+            {% for g in graphs %}
+            <option value="{{ g.key }}">{{ g.title }} ({{ g.default_type }})</option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <div class="control-group">
+        <label for="window-select">Time Window</label>
+        <select id="window-select">
+            <option value="1-week">1 Week</option>
+            <option value="2-week">2 Weeks</option>
+            <option value="3-week">3 Weeks</option>
+            <option value="1-month" selected>1 Month</option>
+            <option value="3-month">3 Months</option>
+            <option value="6-month">6 Months</option>
+            <option value="1-year">1 Year</option>
+        </select>
+    </div>
+
+    <div class="control-group">
+        <label for="graph-type-select">Graph Type Override</label>
+        <select id="graph-type-select">
+            <option value="" selected>Config Default</option>
+            {% for gt in graph_types %}
+            <option value="{{ gt }}">{{ gt | capitalize }}</option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <div class="control-group control-group-sm">
+        <label for="smooth-input">Smoothing Window</label>
+        <input
+            id="smooth-input"
+            type="number"
+            min="1"
+            step="1"
+            placeholder="Default"
+        >
+    </div>
+
+    <div class="control-actions">
+        <button id="load-graph-btn" class="btn-primary" type="button">Load Graph</button>
+        <button id="reset-overrides-btn" class="btn-secondary" type="button">Reset Overrides</button>
+    </div>
+</section>
+
+<section class="chart-card">
+    <div id="chart-container">
+        <div id="chart-status" class="chart-placeholder">
+            <p>Select a visualization and click <strong>Load Graph</strong> to render.</p>
+        </div>
+        <div id="plotly-canvas"></div>
+    </div>
+</section>
+{% endblock %}
+
+{% block body_scripts %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const loadBtn = document.getElementById("load-graph-btn");
+    const resetBtn = document.getElementById("reset-overrides-btn");
+    const graphSelect = document.getElementById("graph-select");
+    const windowSelect = document.getElementById("window-select");
+    const graphTypeSelect = document.getElementById("graph-type-select");
+    const smoothInput = document.getElementById("smooth-input");
+    const chartStatus = document.getElementById("chart-status");
+    const plotCanvas = document.getElementById("plotly-canvas");
+
+    if (!loadBtn || !graphSelect || !windowSelect || !chartStatus || !plotCanvas) {
+        return;
+    }
+
+    const setStatus = (message, visible = true) => {
+        chartStatus.innerHTML = `<p>${message}</p>`;
+        chartStatus.style.display = visible ? "flex" : "none";
+    };
+
+    const renderGraph = async () => {
+        const params = new URLSearchParams({
+            query_type: graphSelect.value,
+            window_type: windowSelect.value,
+        });
+
+        if (graphTypeSelect && graphTypeSelect.value) {
+            params.set("graph_type", graphTypeSelect.value);
+        }
+
+        if (smoothInput && smoothInput.value.trim() !== "") {
+            params.set("smooth", smoothInput.value.trim());
+        }
+
+        loadBtn.disabled = true;
+        plotCanvas.style.display = "none";
+        setStatus("Loading graph...", true);
+
+        try {
+            const response = await fetch(`/api/graph?${params.toString()}`);
+            const payload = await response.json();
+
+            if (!response.ok || payload.error) {
+                throw new Error(payload.error || `HTTP ${response.status}`);
+            }
+
+            const figure = typeof payload.fig === "string" ? JSON.parse(payload.fig) : payload.fig;
+            if (!figure) {
+                throw new Error("Empty figure payload received from server.");
+            }
+
+            Plotly.purge(plotCanvas);
+            plotCanvas.style.display = "block";
+            setStatus("", false);
+
+            await Plotly.newPlot(
+                plotCanvas,
+                figure.data || [],
+                figure.layout || {},
+                { responsive: true }
+            );
+        } catch (err) {
+            Plotly.purge(plotCanvas);
+            plotCanvas.style.display = "none";
+            setStatus(`Failed to load graph: ${err.message}`, true);
+        } finally {
+            loadBtn.disabled = false;
+        }
+    };
+
+    if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+            if (graphTypeSelect) graphTypeSelect.value = "";
+            if (smoothInput) smoothInput.value = "";
+        });
+    }
+
+    loadBtn.addEventListener("click", renderGraph);
+});
+</script>
+{% endblock %}

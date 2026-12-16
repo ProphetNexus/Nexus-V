@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Resolves the true physical directory of setup.sh even if called via full path or symlink
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 PROJECT_ROOT="$(dirname "$SCRIPT_PATH")"
 CONFIG_DIR="$PROJECT_ROOT/configs"
@@ -17,7 +16,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Sanity check to ensure the script is anchored to the real Nexus-V root
 if [ ! -f "$PROJECT_ROOT/main.py" ] || [ ! -d "$CONFIG_DIR" ]; then
     echo "[!] Error: Could not locate main.py or configs/ relative to $PROJECT_ROOT."
     echo "    Ensure setup.sh remains inside the Nexus-V root directory."
@@ -27,7 +25,6 @@ fi
 echo "=== Nexus-V Interactive Setup ==="
 echo "[*] Target Project Directory: $PROJECT_ROOT"
 
-# Prompt for DB credentials and NVD API Key before installing anything
 echo ""
 echo "--- Please provide your database credentials and API key ---"
 read -rp "Enter MariaDB Host [localhost]: " DB_HOST
@@ -35,6 +32,11 @@ DB_HOST=${DB_HOST:-localhost}
 
 read -rp "Enter MariaDB Port [3306]: " DB_PORT
 DB_PORT=${DB_PORT:-3306}
+
+if [[ ! "$DB_PORT" =~ ^[0-9]+$ ]] || [ "$DB_PORT" -lt 1 ] || [ "$DB_PORT" -gt 65535 ]; then
+    echo "[!] Error: Port must be a valid number between 1 and 65535."
+    exit 1
+fi
 
 read -rp "Enter MariaDB Database Name [CVE_DB]: " DB_NAME
 DB_NAME=${DB_NAME:-CVE_DB}
@@ -54,7 +56,6 @@ read -rp "Enter NVD API Key (leave blank for NONE): " NVD_KEY
 NVD_KEY=${NVD_KEY:-NONE}
 echo ""
 
-# Write credentials to configs/db.env and configs/ak.env
 cat > "$CONFIG_DIR/db.env" <<EOF
 DB_HOST="$DB_HOST"
 DB_PORT="$DB_PORT"
@@ -71,7 +72,6 @@ chmod 600 "$CONFIG_DIR/ak.env"
 
 echo "[+] Saved credentials to $CONFIG_DIR/db.env and $CONFIG_DIR/ak.env."
 
-# Copy any remaining missing .example files automatically
 for example_file in "$CONFIG_DIR"/*.example; do
     [ -e "$example_file" ] || continue
     target_file="${example_file%.example}"
@@ -81,7 +81,17 @@ for example_file in "$CONFIG_DIR"/*.example; do
     fi
 done
 
-# Virtual Environment & Requirements Installation
+if [ ! -f "$CONFIG_DIR/ui.conf" ]; then
+    cat > "$CONFIG_DIR/ui.conf" <<EOF
+ui:
+  host: "127.0.0.1"
+  port: 5000
+  ssl_cert: ""
+  ssl_key: ""
+EOF
+    echo "[+] Created ui.conf with defaults."
+fi
+
 if [ -d "$VENV_DIR" ]; then
     echo "[*] Found existing virtual environment (.venv)."
 else
@@ -93,7 +103,6 @@ else
 fi
 
 echo "[*] Activating virtual environment and installing dependencies..."
-# shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 pip install --upgrade pip --quiet
 
@@ -104,7 +113,6 @@ else
     echo "[!] Warning: requirements.txt not found at $REQUIREMENTS_FILE"
 fi
 
-# Initialize the MariaDB database schema automatically using the chosen DB_NAME
 if [ -f "$SQL_TEMPLATE" ]; then
     if command -v mysql >/dev/null 2>&1; then
         echo "[*] Running schema template for database '$DB_NAME'..."

@@ -5,22 +5,24 @@ import threading
 import orjson
 import requests
 from requests.adapters import HTTPAdapter
-from pathlib import Path
 from dotenv import load_dotenv
 from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Generator, List, Dict, Optional
+from modules.project_root import get_project_root
 
 
 class nvd_puller:
 
     def __init__(self):
         self.config_path = None
-        self.root_path = Path(__file__).resolve().parent.parent.parent.parent
+        self.root_path = get_project_root(__file__, fallback_parents=4)
         self.api_key = self._load_config()
         self._rate_lock = threading.Lock()
+        self._sessions_lock = threading.Lock()
         self._last_request_time = 0.0
         self._thread_local = threading.local()
+        self._sessions: List[requests.Session] = []
 
         if self.api_key:
             self.max_workers = 5
@@ -40,7 +42,7 @@ class nvd_puller:
                 api_key = os.getenv("NVD_API_KEY")
                 return api_key.strip() if api_key and api_key.upper() != "NONE" else None
         except Exception as e:
-            raise RuntimeError(f"Error loading configuration: {e}")
+            raise RuntimeError(f"Error loading configuration: {e}") from e
         return None
 
     def _get_session(self) -> requests.Session:
@@ -54,7 +56,19 @@ class nvd_puller:
                 **({"apiKey": self.api_key} if self.api_key else {}),
             })
             self._thread_local.session = session
+            with self._sessions_lock:
+                self._sessions.append(session)
         return session
+
+    def close(self) -> None:
+        with self._sessions_lock:
+            for session in self._sessions:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+            self._sessions.clear()
+        self._thread_local = threading.local()
 
     def _wait_for_rate_limit(self):
         with self._rate_lock:

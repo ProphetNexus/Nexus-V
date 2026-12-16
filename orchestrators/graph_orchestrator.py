@@ -1,100 +1,115 @@
-from datetime import datetime
-from dateutil.relativedelta import relativedelta
-from modules.database.db_pool import DatabasePool
-from modules.database.db_reader import DBReader
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
 from modules.graphing.grapher import make_graphs
-from modules.logger import log_manager
+from orchestrators.db_orchestrator import DatabaseManager
+
+
+DEFAULT_SMOOTHING_WINDOWS = {
+    "1-week": 2,
+    "2-week": 3,
+    "3-week": 4,
+    "1-month": 7,
+    "3-month": 14,
+    "6-month": 21,
+    "1-year": 30,
+}
+
+WINDOW_TIMEDELTAS = {
+    "1-week": timedelta(weeks=1),
+    "2-week": timedelta(weeks=2),
+    "3-week": timedelta(weeks=3),
+    "1-month": timedelta(days=30),
+    "3-month": timedelta(days=90),
+    "6-month": timedelta(days=180),
+    "1-year": timedelta(days=365),
+}
 
 
 class Graph_Manager:
-    def __init__(self):
-        self.log = log_manager()
-        try:
-            self.db_pool = DatabasePool()
-            self.db_reader = DBReader(self.db_pool)
-            self.grapher = make_graphs()
-        except Exception as e:
-            self.log.log_critical(f"Graph_Manager failed to initialize: {e}")
-            raise
+    def __init__(self, config_path=None, db_manager: Optional[DatabaseManager] = None):
+        self.db = db_manager if db_manager is not None else DatabaseManager()
+        self.grapher = make_graphs(config_path=config_path) if config_path else make_graphs()
 
-    def get_date_range(self, window_type):
-        end_date = datetime.now()
+    def _resolve_graph_type(self, params: dict, graph_type: Optional[str]) -> str:
+        if graph_type:
+            return graph_type
+        return params.get("graph_type", "line")
 
-        if window_type.endswith("-week"):
-            val = int(window_type.split("-")[0])
-            start_date = end_date - relativedelta(weeks=val)
-        elif window_type.endswith("-month"):
-            val = int(window_type.split("-")[0])
-            start_date = end_date - relativedelta(months=val)
-        elif window_type.endswith("-year"):
-            val = int(window_type.split("-")[0])
-            start_date = end_date - relativedelta(years=val)
-        else:
-            start_date = end_date - relativedelta(months=1)
+    def _resolve_smoothing_window(
+        self,
+        params: dict,
+        window_type: str,
+        resolved_type: str,
+        smooth: Optional[int],
+    ) -> Optional[int]:
+        if smooth is not None:
+            return smooth
 
-        return start_date.strftime("%Y-%m-%d %H:%M:%S"), end_date.strftime("%Y-%m-%d %H:%M:%S")
+        configured_smooth = params.get("smoothing_window")
+        if isinstance(configured_smooth, dict):
+            if window_type in configured_smooth:
+                return configured_smooth[window_type]
+            if "default" in configured_smooth:
+                return configured_smooth["default"]
+        elif configured_smooth is not None:
+            return configured_smooth
 
-    def _run_graph_query(self, query_type, start_date, end_date):
-        if query_type == "mitre_tactic_coverage":
-            return self.db_reader.run_query(query_type)
-        try:
-            return self.db_reader.run_query(query_type, start_date=start_date, end_date=end_date)
-        except TypeError:
-            return self.db_reader.run_query(query_type)
+        if resolved_type in ("line", "area"):
+            return DEFAULT_SMOOTHING_WINDOWS.get(window_type, 7)
 
-    def make_graph(self, query_type, window_type="1-month", graph_type=None, smooth=None):
-        try:
-            start, end = self.get_date_range(window_type)
-            data = self._run_graph_query(query_type, start, end)
+        return None
 
-            if data is None or data.empty:
-                self.log.log_warning(f"No data for {query_type} in {window_type} window.")
-                return
+    @staticmethod
+    def _resolve_date_range(window_type: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+        if not window_type:
+            return None, None
+        delta = WINDOW_TIMEDELTAS.get(window_type)
+        if delta is None:
+            return None, None
+        end_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+        start_dt = end_dt - delta
+        return (
+            start_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            end_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        )
 
-            self.grapher.set_data(data)
-            params = self.grapher.get_params(query_type)
+    def make_graph(
+        self,
+        query_type: str,
+        window_type: str = "1-month",
+        graph_type: Optional[str] = None,
+        smooth: Optional[int] = None,
+        return_fig: bool = False,
+    ) -> Optional[str]:
+        params = self.grapher.get_params(query_type)
+        resolved_type = self._resolve_graph_type(params=params, graph_type=graph_type)
+        smoothing_window = self._resolve_smoothing_window(
+            params=params,
+            window_type=window_type,
+            resolved_type=resolved_type,
+            smooth=smooth,
+        )
+        start_date, end_date = self._resolve_date_range(window_type)
 
-            resolved_graph_type = graph_type or params.get("graph_type", "line")
+        df = self.db.get_data(
+            query_type,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        self.grapher.set_data(df)
 
-            resolved_smooth = None
-            if resolved_graph_type in ("line", "area"):
-                if smooth is not None:
-                    raw_smooth = int(smooth)
-                elif isinstance(params.get("smoothing_window"), dict):
-                    raw_smooth = int(params.get("smoothing_window").get(window_type, 1))
-                elif "smoothing_window" in params:
-                    raw_smooth = int(params.get("smoothing_window"))
-                else:
-                    smoothing_map = {
-                        "1-week": 1,
-                        "2-week": 2,
-                        "3-week": 3,
-                        "1-month": 3,
-                        "3-month": 7,
-                        "6-month": 14,
-                        "1-year": 30,
-                    }
-                    raw_smooth = int(smoothing_map.get(window_type, 1))
+        base_title = params.get("title", query_type)
+        title = f"{base_title} ({window_type})" if window_type else base_title
 
-                if raw_smooth > 1:
-                    resolved_smooth = raw_smooth
-
-            base_title = params.get("title")
-            if resolved_smooth:
-                dynamic_title = f"{base_title} ({window_type} • Smoothed: {resolved_smooth}d)"
-            else:
-                dynamic_title = f"{base_title} ({window_type})"
-
-            self.grapher.plot(
-                graph_type=resolved_graph_type,
-                x=params.get("x"),
-                y=params.get("y"),
-                title=dynamic_title,
-                x_label=params.get("x_label"),
-                y_label=params.get("y_label"),
-                smoothing_window=resolved_smooth,
-                color=params.get("color"),
-                color_map=params.get("color_map"),
-            )
-        except Exception as e:
-            self.log.log_error(f"Error in make_graph: {e}")
+        return self.grapher.plot(
+            graph_type=resolved_type,
+            x=params["x"],
+            y=params["y"],
+            title=title,
+            x_label=params["x_label"],
+            y_label=params["y_label"],
+            smoothing_window=smoothing_window,
+            color=params.get("color"),
+            color_map=params.get("color_map"),
+            return_fig=return_fig,
+        )

@@ -1,8 +1,8 @@
 import os
-from pathlib import Path
 from dotenv import load_dotenv
 from dbutils.pooled_db import PooledDB
 import MySQLdb
+from modules.project_root import get_project_root
 
 
 class DatabasePool:
@@ -14,15 +14,8 @@ class DatabasePool:
             cls._instance._initialize_pool()
         return cls._instance
 
-    def _find_project_root(self) -> Path:
-        current = Path(__file__).resolve().parent
-        for path in [current] + list(current.parents):
-            if (path / "main.py").exists() and (path / "configs").is_dir():
-                return path
-        return Path(__file__).resolve().parents[2]
-
     def _initialize_pool(self):
-        root = self._find_project_root()
+        root = get_project_root(__file__, fallback_parents=2)
         db_env_path = root / "configs" / "db.env"
         if db_env_path.exists():
             load_dotenv(dotenv_path=db_env_path, override=False)

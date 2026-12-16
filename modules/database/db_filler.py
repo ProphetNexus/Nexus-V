@@ -24,7 +24,10 @@ class Upsert:
             )
             row = cursor.fetchone()
             if row and row[0]:
-                return row[0] if isinstance(row[0], datetime) else datetime.fromisoformat(str(row[0]))
+                dt = row[0] if isinstance(row[0], datetime) else datetime.fromisoformat(str(row[0]))
+                if dt.year <= 1970:
+                    return None
+                return dt
             return None
         except MySQLdb.Error:
             return None
@@ -44,6 +47,7 @@ class Upsert:
     ) -> None:
         conn = None
         cursor = None
+        safe_window_end = last_window_end if last_window_end is not None else datetime(1970, 1, 1, 0, 0, 0)
         try:
             conn = self.db_pool.get_connection()
             cursor = conn.cursor()
@@ -54,12 +58,15 @@ class Upsert:
                 ) VALUES (%s, UTC_TIMESTAMP(), %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
                     `last_run_at` = UTC_TIMESTAMP(),
-                    `last_window_end` = COALESCE(VALUES(`last_window_end`), `last_window_end`),
+                    `last_window_end` = CASE
+                        WHEN VALUES(`last_window_end`) > '1970-01-01 00:00:00' THEN VALUES(`last_window_end`)
+                        ELSE `last_window_end`
+                    END,
                     `last_mode` = VALUES(`last_mode`),
                     `records_processed` = VALUES(`records_processed`),
                     `status` = VALUES(`status`)
                 """,
-                (sync_key, last_window_end, mode, records_processed, status),
+                (sync_key, safe_window_end, mode, max(0, int(records_processed)), status),
             )
             conn.commit()
         finally:
@@ -105,36 +112,24 @@ class Upsert:
 
             cve_sql = """
                 INSERT INTO `cves` (
-                    `cve_id`, `vuln_status`, `published`, `last_modified`, `cvss_version`,
-                    `score`, `severity`, `cvss_vector`, `exploitability_score`, `impact_score`,
-                    `ssvc_exploitation`, `ssvc_automatable`, `ssvc_technical_impact`,
-                    `ssvc_role`, `ssvc_version`,
-                    `cisa_kev_date`, `cisa_action`, `cisa_vulnerability_name`, `source_identifier`,
-                    `source_type`, `description`, `weaknesses`, `references_urls`, `vendor_comments_json`
+                    `cve_id`, `vuln_status`, `published`, `last_modified`,
+                    `cisa_kev_date`, `cisa_action`, `cisa_vulnerability_name`,
+                    `source_identifier`, `source_type`, `description`,
+                    `weaknesses`, `references_urls`, `vendor_comments_json`
                 ) VALUES (
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s,
+                    %s, %s, %s,
+                    %s, %s, %s,
+                    %s, %s, %s
                 )
                 ON DUPLICATE KEY UPDATE
                     `vuln_status` = VALUES(`vuln_status`),
                     `last_modified` = VALUES(`last_modified`),
-                    `cvss_version` = VALUES(`cvss_version`),
-                    `score` = VALUES(`score`),
-                    `severity` = VALUES(`severity`),
-                    `cvss_vector` = VALUES(`cvss_vector`),
-                    `exploitability_score` = VALUES(`exploitability_score`),
-                    `impact_score` = VALUES(`impact_score`),
-                    `ssvc_exploitation` = VALUES(`ssvc_exploitation`),
-                    `ssvc_automatable` = VALUES(`ssvc_automatable`),
-                    `ssvc_technical_impact` = VALUES(`ssvc_technical_impact`),
-                    `ssvc_role` = VALUES(`ssvc_role`),
-                    `ssvc_version` = VALUES(`ssvc_version`),
                     `cisa_kev_date` = VALUES(`cisa_kev_date`),
                     `cisa_action` = VALUES(`cisa_action`),
                     `cisa_vulnerability_name` = VALUES(`cisa_vulnerability_name`),
                     `source_identifier` = VALUES(`source_identifier`),
+                    `source_type` = VALUES(`source_type`),
                     `description` = VALUES(`description`),
                     `weaknesses` = VALUES(`weaknesses`),
                     `references_urls` = VALUES(`references_urls`),
@@ -151,18 +146,28 @@ class Upsert:
 
             metrics_sql = """
                 INSERT INTO `cve_metrics` (
-                    `cve_id`, `metric_type`, `source`, `metric_role_or_type`, `cvss_version`,
-                    `base_score`, `severity`, `vector_string`, `exploitability_score`, `impact_score`,
-                    `raw_json`
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    `cve_id`, `metric_type`, `source`, `metric_role_or_type`, `is_primary`,
+                    `cvss_version`, `access_vector`, `base_score`, `severity`, `vector_string`,
+                    `exploitability_score`, `impact_score`,
+                    `ssvc_exploitation`, `ssvc_automatable`, `ssvc_technical_impact`
+                ) VALUES (
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s,
+                    %s, %s, %s
+                )
                 ON DUPLICATE KEY UPDATE
+                    `is_primary` = VALUES(`is_primary`),
                     `cvss_version` = VALUES(`cvss_version`),
+                    `access_vector` = VALUES(`access_vector`),
                     `base_score` = VALUES(`base_score`),
                     `severity` = VALUES(`severity`),
                     `vector_string` = VALUES(`vector_string`),
                     `exploitability_score` = VALUES(`exploitability_score`),
                     `impact_score` = VALUES(`impact_score`),
-                    `raw_json` = VALUES(`raw_json`)
+                    `ssvc_exploitation` = VALUES(`ssvc_exploitation`),
+                    `ssvc_automatable` = VALUES(`ssvc_automatable`),
+                    `ssvc_technical_impact` = VALUES(`ssvc_technical_impact`)
             """
 
             vendor_comments_sql = """
@@ -209,6 +214,46 @@ class Upsert:
         if not data or not data.get("tactics"):
             return
 
+        def _clean_tactic_rows(rows: Optional[List[tuple]]) -> List[tuple]:
+            cleaned: List[tuple] = []
+            for row in rows or []:
+                if not row or len(row) < 4:
+                    continue
+                tactic_id = str(row[0]).strip() if row[0] is not None else ""
+                if not tactic_id:
+                    continue
+                name = str(row[1]).strip() if row[1] not in (None, "") else "UNKNOWN"
+                desc = str(row[2]).strip() if row[2] not in (None, "") else "NONE"
+                url = str(row[3]).strip() if row[3] not in (None, "") else "NONE"
+                cleaned.append((tactic_id, name, desc, url))
+            return cleaned
+
+        def _clean_tech_rows(rows: Optional[List[tuple]]) -> List[tuple]:
+            cleaned: List[tuple] = []
+            for row in rows or []:
+                if not row or len(row) < 5:
+                    continue
+                tech_id = str(row[0]).strip() if row[0] is not None else ""
+                if not tech_id:
+                    continue
+                name = str(row[1]).strip() if row[1] not in (None, "") else "UNKNOWN"
+                desc = str(row[2]).strip() if row[2] not in (None, "") else "NONE"
+                url = str(row[3]).strip() if row[3] not in (None, "") else "NONE"
+                parent_id = str(row[4]).strip() if row[4] not in (None, "", "NONE", "NULL") else "NONE"
+                cleaned.append((tech_id, name, desc, url, parent_id))
+            return cleaned
+
+        def _clean_map_rows(rows: Optional[List[tuple]]) -> List[tuple]:
+            cleaned: List[tuple] = []
+            for row in rows or []:
+                if not row or len(row) < 2:
+                    continue
+                tech_id = str(row[0]).strip() if row[0] is not None else ""
+                tactic_id = str(row[1]).strip() if row[1] is not None else ""
+                if tech_id and tactic_id:
+                    cleaned.append((tech_id, tactic_id))
+            return cleaned
+
         conn = None
         cursor = None
         stage = "Initialization"
@@ -231,10 +276,10 @@ class Upsert:
             )
 
             tasks = [
-                (tactic_sql, [data.get("tactics", [])], "Tactics"),
-                (tech_sql, [data.get("techniques", [])], "Techniques"),
-                (tech_sql, [data.get("sub_techniques", [])], "Sub-Techniques"),
-                (map_sql, [data.get("mappings", [])], "Mappings"),
+                (tactic_sql, [_clean_tactic_rows(data.get("tactics"))], "Tactics"),
+                (tech_sql, [_clean_tech_rows(data.get("techniques"))], "Techniques"),
+                (tech_sql, [_clean_tech_rows(data.get("sub_techniques"))], "Sub-Techniques"),
+                (map_sql, [_clean_map_rows(data.get("mappings"))], "Mappings"),
             ]
 
             for sql, dataset_list, label in tasks:

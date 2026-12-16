@@ -6,45 +6,34 @@ USE `CVE_DB`;
 
 
 CREATE TABLE IF NOT EXISTS `sync_state` (
-    `sync_key` VARCHAR(64) NOT NULL,
-    `last_run_at` DATETIME NULL,
-    `last_window_end` DATETIME NULL,
-    `last_mode` VARCHAR(32) NULL,
-    `records_processed` INT UNSIGNED DEFAULT 0,
-    `status` VARCHAR(32) DEFAULT 'idle',
-    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `sync_key` VARCHAR(64) NOT NULL DEFAULT 'nvd_cves',
+    `last_run_at` DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
+    `last_window_end` DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
+    `last_mode` VARCHAR(32) NOT NULL DEFAULT 'lastmod',
+    `records_processed` INT UNSIGNED NOT NULL DEFAULT 0,
+    `status` VARCHAR(32) NOT NULL DEFAULT 'idle',
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`sync_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE IF NOT EXISTS `cves` (
     `cve_id` VARCHAR(25) NOT NULL,
-    `vuln_status` ENUM('Received', 'Awaiting Analysis', 'Undergoing Analysis', 'Analyzed', 'Modified', 'Rejected', 'Deferred') DEFAULT 'Received',
-    `published` DATETIME NOT NULL,
-    `last_modified` DATETIME NOT NULL,
-    `cvss_version` ENUM('V2.0', 'V3.0', 'V3.1', 'V4.0') DEFAULT 'V3.1',
-    `score` DECIMAL(3, 1) NULL,
-    `severity` ENUM('NONE', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL') DEFAULT 'NONE',
-    `cvss_vector` VARCHAR(255) NULL,
-    `exploitability_score` DECIMAL(3, 1) NULL,
-    `impact_score` DECIMAL(3, 1) NULL,
-    `ssvc_exploitation` VARCHAR(64) NULL,
-    `ssvc_automatable` VARCHAR(64) NULL,
-    `ssvc_technical_impact` VARCHAR(64) NULL,
-    `ssvc_role` VARCHAR(64) NULL,
-    `ssvc_version` VARCHAR(32) NULL,
-    `cisa_kev_date` DATE NULL,
-    `cisa_action` TEXT NULL,
-    `cisa_vulnerability_name` VARCHAR(255) NULL,
-    `source_identifier` VARCHAR(255) NULL,
-    `source_type` VARCHAR(50) NULL,
-    `description` LONGTEXT NULL,
-    `weaknesses` TEXT NULL,
-    `references_urls` TEXT NULL,
-    `vendor_comments_json` JSON NULL,
-    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `vuln_status` ENUM('Received', 'Awaiting Analysis', 'Undergoing Analysis', 'Analyzed', 'Modified', 'Rejected', 'Deferred') NOT NULL DEFAULT 'Received',
+    `published` DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
+    `last_modified` DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
+    `cisa_kev_date` DATE NOT NULL DEFAULT '1970-01-01',
+    `cisa_action` TEXT NOT NULL,
+    `cisa_vulnerability_name` VARCHAR(255) NOT NULL DEFAULT 'NONE',
+    `source_identifier` VARCHAR(255) NOT NULL DEFAULT 'NVD',
+    `source_type` VARCHAR(50) NOT NULL DEFAULT 'Secondary',
+    `description` LONGTEXT NOT NULL,
+    `weaknesses` TEXT NOT NULL,
+    `references_urls` TEXT NOT NULL,
+    `vendor_comments_json` JSON NOT NULL,
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`cve_id`),
-    INDEX `idx_published_severity` (`published`, `severity`),
+    INDEX `idx_published_status` (`published`, `vuln_status`),
     INDEX `idx_last_mod` (`last_modified`),
     INDEX `idx_cisa_kev` (`cisa_kev_date`),
     FULLTEXT INDEX `idx_description_search` (`description`)
@@ -54,28 +43,35 @@ CREATE TABLE IF NOT EXISTS `cves` (
 CREATE TABLE IF NOT EXISTS `cve_metrics` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     `cve_id` VARCHAR(25) NOT NULL,
-    `metric_type` VARCHAR(32) NOT NULL,
-    `source` VARCHAR(255) NULL,
-    `metric_role_or_type` VARCHAR(64) NULL,
-    `cvss_version` VARCHAR(16) NULL,
-    `base_score` DECIMAL(3, 1) NULL,
-    `severity` VARCHAR(32) NULL,
-    `vector_string` VARCHAR(255) NULL,
-    `exploitability_score` DECIMAL(3, 1) NULL,
-    `impact_score` DECIMAL(3, 1) NULL,
-    `raw_json` JSON NOT NULL,
+    `metric_type` VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
+    `source` VARCHAR(255) NOT NULL DEFAULT 'UNKNOWN',
+    `metric_role_or_type` VARCHAR(64) NOT NULL DEFAULT 'UNKNOWN',
+    `is_primary` TINYINT(1) NOT NULL DEFAULT 0,
+    `cvss_version` VARCHAR(16) NOT NULL DEFAULT 'NONE',
+    `access_vector` VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    `base_score` DECIMAL(3, 1) NOT NULL DEFAULT 0.0,
+    `severity` VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    `vector_string` VARCHAR(255) NOT NULL DEFAULT 'NONE',
+    `exploitability_score` DECIMAL(3, 1) NOT NULL DEFAULT 0.0,
+    `impact_score` DECIMAL(3, 1) NOT NULL DEFAULT 0.0,
+    `ssvc_exploitation` VARCHAR(64) NOT NULL DEFAULT 'NONE',
+    `ssvc_automatable` VARCHAR(64) NOT NULL DEFAULT 'NONE',
+    `ssvc_technical_impact` VARCHAR(64) NOT NULL DEFAULT 'NONE',
     CONSTRAINT `fk_metrics_cve` FOREIGN KEY (`cve_id`) REFERENCES `cves` (`cve_id`) ON DELETE CASCADE,
     UNIQUE KEY `unique_cve_metric_entry` (`cve_id`, `metric_type`, `source`(128), `metric_role_or_type`(64)),
-    INDEX `idx_metrics_cve_type` (`cve_id`, `metric_type`)
+    INDEX `idx_metrics_cve_type` (`cve_id`, `metric_type`),
+    INDEX `idx_metrics_cve_primary` (`cve_id`, `is_primary`, `base_score`),
+    INDEX `idx_metrics_severity_score` (`severity`, `base_score`),
+    INDEX `idx_metrics_access_vector` (`access_vector`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE IF NOT EXISTS `cve_vendor_comments` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     `cve_id` VARCHAR(25) NOT NULL,
-    `organization` VARCHAR(255) NULL,
+    `organization` VARCHAR(255) NOT NULL DEFAULT 'UNKNOWN',
     `comment` LONGTEXT NOT NULL,
-    `last_modified` DATETIME NULL,
+    `last_modified` DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
     CONSTRAINT `fk_vc_cve` FOREIGN KEY (`cve_id`) REFERENCES `cves` (`cve_id`) ON DELETE CASCADE,
     UNIQUE KEY `unique_vc_entry` (`cve_id`, `organization`(128), `last_modified`),
     INDEX `idx_vc_cve` (`cve_id`)
@@ -85,15 +81,15 @@ CREATE TABLE IF NOT EXISTS `cve_vendor_comments` (
 CREATE TABLE IF NOT EXISTS `cve_affected_products` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     `cve_id` VARCHAR(25) NOT NULL,
-    `cpe_string` VARCHAR(512) NOT NULL,
-    `vulnerable` TINYINT(1) NULL,
-    `match_criteria_id` VARCHAR(64) NULL,
-    `config_operator` VARCHAR(16) NULL,
-    `version_start_including` VARCHAR(100) NULL,
-    `version_start_excluding` VARCHAR(100) NULL,
-    `version_end_excluding` VARCHAR(100) NULL,
-    `version_end_including` VARCHAR(100) NULL,
-    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `cpe_string` VARCHAR(512) NOT NULL DEFAULT 'NONE',
+    `vulnerable` TINYINT(1) NOT NULL DEFAULT 0,
+    `match_criteria_id` VARCHAR(64) NOT NULL DEFAULT 'NONE',
+    `config_operator` VARCHAR(16) NOT NULL DEFAULT 'OR',
+    `version_start_including` VARCHAR(100) NOT NULL DEFAULT 'NONE',
+    `version_start_excluding` VARCHAR(100) NOT NULL DEFAULT 'NONE',
+    `version_end_excluding` VARCHAR(100) NOT NULL DEFAULT 'NONE',
+    `version_end_including` VARCHAR(100) NOT NULL DEFAULT 'NONE',
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT `fk_cve_id` FOREIGN KEY (`cve_id`) REFERENCES `cves` (`cve_id`) ON DELETE CASCADE,
     UNIQUE KEY `unique_cve_product` (`cve_id`, `cpe_string`(255), `match_criteria_id`(64)),
     INDEX `idx_cpe_lookup` (`cpe_string`(255)),
@@ -103,11 +99,11 @@ CREATE TABLE IF NOT EXISTS `cve_affected_products` (
 
 CREATE TABLE IF NOT EXISTS `cases` (
     `case_id` VARCHAR(36) NOT NULL,
-    `name` VARCHAR(255) NOT NULL,
-    `description` TEXT NULL,
-    `status` ENUM('active', 'completed', 'archived') DEFAULT 'active',
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `name` VARCHAR(255) NOT NULL DEFAULT 'Untitled Case',
+    `description` TEXT NOT NULL,
+    `status` ENUM('active', 'completed', 'archived') NOT NULL DEFAULT 'active',
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`case_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -115,16 +111,16 @@ CREATE TABLE IF NOT EXISTS `cases` (
 CREATE TABLE IF NOT EXISTS `tool_execution_records` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `case_id` VARCHAR(36) NOT NULL,
-    `agent_id` VARCHAR(100) NULL,
-    `tool_name` VARCHAR(255) NOT NULL,
-    `description` TEXT NULL,
-    `arguments` JSON NULL,
-    `execution_start` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
-    `execution_end` DATETIME(6) NULL,
-    `exit_code` INT NULL,
-    `stdout` LONGTEXT NULL,
-    `stderr` LONGTEXT NULL,
-    `status` ENUM('success', 'failed', 'timeout', 'running') DEFAULT 'running',
+    `agent_id` VARCHAR(100) NOT NULL DEFAULT 'UNKNOWN',
+    `tool_name` VARCHAR(255) NOT NULL DEFAULT 'UNKNOWN',
+    `description` TEXT NOT NULL,
+    `arguments` JSON NOT NULL,
+    `execution_start` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `execution_end` DATETIME(6) NOT NULL DEFAULT '1970-01-01 00:00:00.000000',
+    `exit_code` INT NOT NULL DEFAULT 0,
+    `stdout` LONGTEXT NOT NULL,
+    `stderr` LONGTEXT NOT NULL,
+    `status` ENUM('success', 'failed', 'timeout', 'running') NOT NULL DEFAULT 'running',
     CONSTRAINT `fk_tool_case` FOREIGN KEY (`case_id`) REFERENCES `cases` (`case_id`) ON DELETE CASCADE,
     INDEX `idx_case_tool` (`case_id`, `tool_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -133,14 +129,13 @@ CREATE TABLE IF NOT EXISTS `tool_execution_records` (
 CREATE TABLE IF NOT EXISTS `agent_handoff_records` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `case_id` VARCHAR(36) NOT NULL,
-    `source_agent` VARCHAR(100) NOT NULL,
-    `target_agent` VARCHAR(100) NOT NULL,
-    `handoff_payload` JSON NULL,
-    `decision_notes` TEXT NULL,
-    `timestamp` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    `parent_handoff_id` INT NULL,
+    `source_agent` VARCHAR(100) NOT NULL DEFAULT 'UNKNOWN',
+    `target_agent` VARCHAR(100) NOT NULL DEFAULT 'UNKNOWN',
+    `handoff_payload` JSON NOT NULL,
+    `decision_notes` TEXT NOT NULL,
+    `timestamp` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `parent_handoff_id` INT NOT NULL DEFAULT 0,
     CONSTRAINT `fk_handoff_case` FOREIGN KEY (`case_id`) REFERENCES `cases` (`case_id`) ON DELETE CASCADE,
-    CONSTRAINT `fk_handoff_parent` FOREIGN KEY (`parent_handoff_id`) REFERENCES `agent_handoff_records` (`id`) ON DELETE SET NULL,
     INDEX `idx_case_handoff` (`case_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -148,14 +143,14 @@ CREATE TABLE IF NOT EXISTS `agent_handoff_records` (
 CREATE TABLE IF NOT EXISTS `claim_verification_records` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `case_id` VARCHAR(36) NOT NULL,
-    `agent_id` VARCHAR(100) NOT NULL,
-    `claim_type` VARCHAR(100) NULL,
+    `agent_id` VARCHAR(100) NOT NULL DEFAULT 'UNKNOWN',
+    `claim_type` VARCHAR(100) NOT NULL DEFAULT 'GENERAL',
     `claim_text` TEXT NOT NULL,
-    `confidence_score` DECIMAL(3, 2) NULL,
-    `evidence_references` JSON NULL,
-    `verification_status` ENUM('unverified', 'supported', 'contradicted', 'uncertain') DEFAULT 'unverified',
-    `verification_rationale` TEXT NULL,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `confidence_score` DECIMAL(3, 2) NOT NULL DEFAULT 0.00,
+    `evidence_references` JSON NOT NULL,
+    `verification_status` ENUM('unverified', 'supported', 'contradicted', 'uncertain') NOT NULL DEFAULT 'unverified',
+    `verification_rationale` TEXT NOT NULL,
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT `fk_claim_case` FOREIGN KEY (`case_id`) REFERENCES `cases` (`case_id`) ON DELETE CASCADE,
     INDEX `idx_case_claim` (`case_id`),
     INDEX `idx_verification` (`verification_status`)
@@ -164,21 +159,20 @@ CREATE TABLE IF NOT EXISTS `claim_verification_records` (
 
 CREATE TABLE IF NOT EXISTS `attack_tactics` (
     `tactic_id` VARCHAR(20) NOT NULL,
-    `name` VARCHAR(255) NOT NULL,
-    `description` TEXT NULL,
-    `url` VARCHAR(255) NULL,
+    `name` VARCHAR(255) NOT NULL DEFAULT 'UNKNOWN',
+    `description` TEXT NOT NULL,
+    `url` VARCHAR(255) NOT NULL DEFAULT 'NONE',
     PRIMARY KEY (`tactic_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE IF NOT EXISTS `attack_techniques` (
     `technique_id` VARCHAR(20) NOT NULL,
-    `name` VARCHAR(255) NOT NULL,
-    `description` TEXT NULL,
-    `url` VARCHAR(255) NULL,
-    `parent_technique_id` VARCHAR(20) NULL,
-    PRIMARY KEY (`technique_id`),
-    CONSTRAINT `fk_parent_technique` FOREIGN KEY (`parent_technique_id`) REFERENCES `attack_techniques` (`technique_id`) ON DELETE SET NULL
+    `name` VARCHAR(255) NOT NULL DEFAULT 'UNKNOWN',
+    `description` TEXT NOT NULL,
+    `url` VARCHAR(255) NOT NULL DEFAULT 'NONE',
+    `parent_technique_id` VARCHAR(20) NOT NULL DEFAULT 'NONE',
+    PRIMARY KEY (`technique_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
@@ -201,25 +195,27 @@ SELECT
     `vulnerable`,
     `match_criteria_id`,
     `config_operator`,
-    COALESCE(`version_start_including`, `version_start_excluding`) AS `version_start`,
-    COALESCE(`version_end_excluding`, `version_end_including`) AS `version_end`,
+    `version_start_including`,
+    `version_start_excluding`,
+    `version_end_excluding`,
+    `version_end_including`,
+    COALESCE(NULLIF(`version_start_including`, 'NONE'), NULLIF(`version_start_excluding`, 'NONE'), 'NONE') AS `version_start`,
+    COALESCE(NULLIF(`version_end_excluding`, 'NONE'), NULLIF(`version_end_including`, 'NONE'), 'NONE') AS `version_end`,
     CASE
-        WHEN `version_end_excluding` IS NOT NULL THEN 'excluding'
-        WHEN `version_end_including` IS NOT NULL THEN 'including'
-        ELSE NULL
+        WHEN `version_end_excluding` <> 'NONE' THEN 'excluding'
+        WHEN `version_end_including` <> 'NONE' THEN 'including'
+        ELSE 'none'
     END AS `boundary_type`
 FROM `cve_affected_products`;
 
 
 CREATE OR REPLACE VIEW `v_cve_primary_cwe` AS
 SELECT
-    `cve_id`,
-    TRIM(SUBSTRING_INDEX(`weaknesses`, ',', 1)) AS `cwe`,
-    `published`,
-    `score`,
-    `severity`,
-    `description`,
-    `vuln_status`
-FROM `cves`
-WHERE `weaknesses` IS NOT NULL
-  AND TRIM(`weaknesses`) <> '';
+    c.`cve_id`,
+    TRIM(SUBSTRING_INDEX(c.`weaknesses`, ',', 1)) AS `cwe`,
+    c.`published`,
+    c.`description`,
+    c.`vuln_status`
+FROM `cves` c
+WHERE c.`weaknesses` <> ''
+  AND c.`weaknesses` <> 'NONE';

@@ -1,0 +1,225 @@
+{% extends "base.html" %}
+
+{% block title %}Nexus-V | Settings{% endblock %}
+
+{% block content %}
+<section class="settings-section">
+    <div class="section-header">
+        <div>
+            <h2>Database Synchronization</h2>
+            <p class="section-desc">Trigger incremental updates or full catalog pulls from NVD and MITRE ATT&amp;CK.</p>
+        </div>
+        <span id="sync-badge" class="status-badge status-{{ sync_state.status }}">
+            {{ sync_state.status | upper }}
+        </span>
+    </div>
+
+    <div class="sync-grid">
+        <div class="sync-card">
+            <h3>1. Recent Records Update (Incremental / Lastmod)</h3>
+            <p class="card-muted">
+                Pulls recently modified records using saved sync state, or specify a custom lookback window in days.
+            </p>
+
+            <div class="form-row">
+                <label class="checkbox-label">
+                    <input type="checkbox" id="inc-sync-nvd" checked>
+                    <span>Sync NVD CVEs</span>
+                </label>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="inc-sync-mitre">
+                    <span>Sync MITRE ATT&amp;CK</span>
+                </label>
+            </div>
+
+            <div class="control-group">
+                <label for="inc-days-input">Lookback Days (Optional)</label>
+                <input
+                    id="inc-days-input"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Leave blank for last-sync state"
+                >
+            </div>
+
+            <div class="control-actions">
+                <button id="start-incremental-btn" class="btn-primary" type="button">
+                    Run Recent Sync
+                </button>
+            </div>
+        </div>
+
+        <div class="sync-card">
+            <h3>2. Full Pull (Unfiltered Catalog Sync)</h3>
+            <p class="card-muted">
+                Runs a full pull across selected sources without using last-sync state. Full NVD pulls can take several minutes.
+            </p>
+
+            <div class="form-row">
+                <label class="checkbox-label">
+                    <input type="checkbox" id="full-sync-nvd" checked>
+                    <span>Full NVD CVE Pull</span>
+                </label>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="full-sync-mitre" checked>
+                    <span>Sync MITRE ATT&amp;CK</span>
+                </label>
+            </div>
+
+            <div class="control-actions">
+                <button id="start-full-btn" class="btn-warning" type="button">
+                    Run Full Pull
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="sync-status-box" class="status-box">
+        <p id="sync-status-message">{{ sync_state.message }}</p>
+        <p id="sync-status-meta" class="card-muted">
+            CVE records processed: <strong id="sync-records-count">{{ sync_state.records_processed }}</strong>
+            {% if sync_state.started_at %}| Started: <span id="sync-started-at">{{ sync_state.started_at }}</span>{% endif %}
+            {% if sync_state.finished_at %}| Finished: <span id="sync-finished-at">{{ sync_state.finished_at }}</span>{% endif %}
+        </p>
+    </div>
+</section>
+
+<section class="settings-section future-section">
+    <div class="section-header">
+        <div>
+            <h2>Future Settings</h2>
+            <p class="section-desc">Reserved space for upcoming dashboard, query, and system configuration controls.</p>
+        </div>
+        <span class="status-badge status-idle">RESERVED</span>
+    </div>
+
+    <div class="placeholder-grid">
+        <div class="placeholder-item">
+            <h4>Graph &amp; Query Defaults</h4>
+            <p class="card-muted">Default time window, color palettes, and smoothing presets.</p>
+        </div>
+        <div class="placeholder-item">
+            <h4>Sync Schedule &amp; Rate Limits</h4>
+            <p class="card-muted">Automated sync intervals, overlap windows, and API key status.</p>
+        </div>
+        <div class="placeholder-item">
+            <h4>Interface &amp; Display</h4>
+            <p class="card-muted">Theme tokens, chart heights, and table/export options.</p>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block body_scripts %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const incBtn = document.getElementById("start-incremental-btn");
+    const fullBtn = document.getElementById("start-full-btn");
+    const incNvd = document.getElementById("inc-sync-nvd");
+    const incMitre = document.getElementById("inc-sync-mitre");
+    const incDays = document.getElementById("inc-days-input");
+    const fullNvd = document.getElementById("full-sync-nvd");
+    const fullMitre = document.getElementById("full-sync-mitre");
+
+    const badge = document.getElementById("sync-badge");
+    const statusMsg = document.getElementById("sync-status-message");
+    const statusMeta = document.getElementById("sync-status-meta");
+
+    let pollTimer = null;
+
+    const setButtonsDisabled = (disabled) => {
+        if (incBtn) incBtn.disabled = disabled;
+        if (fullBtn) fullBtn.disabled = disabled;
+    };
+
+    const updateUI = (state) => {
+        if (!state) return;
+        const st = state.status || "idle";
+        if (badge) {
+            badge.textContent = st.toUpperCase();
+            badge.className = `status-badge status-${st}`;
+        }
+        if (statusMsg) {
+            statusMsg.textContent = state.message || "";
+        }
+        if (statusMeta) {
+            const parts = [`CVE records processed: <strong>${state.records_processed ?? 0}</strong>`];
+            if (state.started_at) parts.push(`Started: <span>${state.started_at}</span>`);
+            if (state.finished_at) parts.push(`Finished: <span>${state.finished_at}</span>`);
+            statusMeta.innerHTML = parts.join(" | ");
+        }
+
+        const isRunning = Boolean(state.running);
+        setButtonsDisabled(isRunning);
+
+        if (isRunning && !pollTimer) {
+            pollTimer = setInterval(pollStatus, 2000);
+        } else if (!isRunning && pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    };
+
+    const pollStatus = async () => {
+        try {
+            const res = await fetch("/api/sync/status");
+            const data = await res.json();
+            updateUI(data);
+        } catch (_) {
+        }
+    };
+
+    const triggerSync = async (payload) => {
+        setButtonsDisabled(true);
+        try {
+            const res = await fetch("/api/sync", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                throw new Error(data.error || `HTTP ${res.status}`);
+            }
+            updateUI(data.state);
+        } catch (err) {
+            setButtonsDisabled(false);
+            if (statusMsg) {
+                statusMsg.textContent = `Unable to start sync: ${err.message}`;
+            }
+        }
+    };
+
+    if (incBtn) {
+        incBtn.addEventListener("click", () => {
+            const rawDays = incDays ? incDays.value.trim() : "";
+            const payload = {
+                mode: "lastmod",
+                sync_nvd: Boolean(incNvd && incNvd.checked),
+                sync_mitre: Boolean(incMitre && incMitre.checked),
+                days: rawDays !== "" ? Number(rawDays) : null,
+            };
+            triggerSync(payload);
+        });
+    }
+
+    if (fullBtn) {
+        fullBtn.addEventListener("click", () => {
+            const payload = {
+                mode: "full",
+                sync_nvd: Boolean(fullNvd && fullNvd.checked),
+                sync_mitre: Boolean(fullMitre && fullMitre.checked),
+                days: null,
+            };
+            triggerSync(payload);
+        });
+    }
+
+    if (badge && badge.textContent.trim().toUpperCase() === "RUNNING") {
+        setButtonsDisabled(true);
+        pollTimer = setInterval(pollStatus, 2000);
+    }
+});
+</script>
+{% endblock %}
