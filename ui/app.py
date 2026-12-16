@@ -23,6 +23,7 @@ from orchestrators.graph_orchestrator import Graph_Manager
 VALID_GRAPH_TYPES = ("bar", "line", "area", "scatter", "histogram")
 DEFAULT_UI_HOST = "127.0.0.1"
 DEFAULT_UI_PORT = 5000
+DEFAULT_UI_DEBUG = False
 
 app = Flask(
     __name__,
@@ -45,6 +46,20 @@ _sync_state: Dict[str, Any] = {
 }
 
 
+def _parse_bool(raw_val: Any, default: bool = False) -> bool:
+    if isinstance(raw_val, bool):
+        return raw_val
+    if isinstance(raw_val, (int, float)):
+        return bool(raw_val)
+    if isinstance(raw_val, str):
+        normalized = raw_val.strip().lower()
+        if normalized in ("1", "true", "yes", "on"):
+            return True
+        if normalized in ("0", "false", "no", "off", ""):
+            return False
+    return default
+
+
 def _resolve_cert_path(raw_path: Any, root: Path) -> Optional[Path]:
     if not isinstance(raw_path, str):
         return None
@@ -57,13 +72,16 @@ def _resolve_cert_path(raw_path: Any, root: Path) -> Optional[Path]:
     return candidate.resolve()
 
 
-def get_ui_config(config_path: Optional[Path] = None) -> Tuple[str, int, Optional[Tuple[str, str]]]:
+def get_ui_config(
+    config_path: Optional[Path] = None,
+) -> Tuple[str, int, Optional[Tuple[str, str]], bool]:
     logger = log_manager()
     root = get_project_root(__file__, fallback_parents=1)
     target_path = Path(config_path) if config_path else root / "configs" / "ui.conf"
 
     host = DEFAULT_UI_HOST
     port = DEFAULT_UI_PORT
+    debug = DEFAULT_UI_DEBUG
     ssl_context: Optional[Tuple[str, str]] = None
 
     if target_path.exists():
@@ -82,6 +100,8 @@ def get_ui_config(config_path: Optional[Path] = None) -> Tuple[str, int, Optiona
                     if 1 <= parsed_port <= 65535:
                         port = parsed_port
 
+                debug = _parse_bool(ui_cfg.get("debug"), default=DEFAULT_UI_DEBUG)
+
                 cert_path = _resolve_cert_path(ui_cfg.get("ssl_cert"), root)
                 key_path = _resolve_cert_path(ui_cfg.get("ssl_key"), root)
 
@@ -98,8 +118,9 @@ def get_ui_config(config_path: Optional[Path] = None) -> Tuple[str, int, Optiona
                         ssl_context = (str(cert_path), str(key_path))
         except Exception as e:
             logger.log_warning(f"Failed to load UI config from {target_path}: {e}")
+            debug = DEFAULT_UI_DEBUG
 
-    return host, port, ssl_context
+    return host, port, ssl_context, debug
 
 
 def _update_sync_state(**kwargs: Any) -> None:
@@ -153,10 +174,10 @@ def _execute_sync_job(
         _update_sync_state(
             running=False,
             status="failed",
-            message=f"Sync failed: {e}",
+            message="Database sync failed. Check server logs for details.",
             records_processed=max(processed, current_count),
             finished_at=finished,
-            error=str(e),
+            error="Database sync failed.",
         )
     finally:
         if manager is not None:
@@ -193,6 +214,7 @@ def settings():
 
 @app.route("/api/graph")
 def api_graph():
+    logger = log_manager()
     query_type = request.args.get("query_type", "cve_score_distribution")
     window_type = request.args.get("window_type", "1-month")
     raw_graph_type = (request.args.get("graph_type") or "").strip().lower()
@@ -219,7 +241,8 @@ def api_graph():
         )
         return jsonify({"fig": fig_json})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logger.log_error(f"Graph API error for query_type='{query_type}': {e}")
+        return jsonify({"error": "Failed to generate chart."}), 500
 
 
 @app.route("/api/sync", methods=["POST"])
@@ -283,5 +306,11 @@ def api_sync_status():
 
 
 if __name__ == "__main__":
-    ui_host, ui_port, ui_ssl_context = get_ui_config()
-    app.run(host=ui_host, port=ui_port, ssl_context=ui_ssl_context, debug=True)
+    ui_host, ui_port, ui_ssl_context, ui_debug = get_ui_config()
+    app.run(
+        host=ui_host,
+        port=ui_port,
+        ssl_context=ui_ssl_context,
+        debug=ui_debug,
+        use_reloader=ui_debug,
+    )
