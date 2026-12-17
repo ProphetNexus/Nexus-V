@@ -6,7 +6,6 @@ from ui.config import VALID_GRAPH_TYPES, VALID_WINDOWS, parse_host_only
 
 
 def safe_log(value: Any) -> str:
-    """Neutralize control characters and line breaks so untrusted values cannot forge log lines."""
     text = str(value)
     return (
         text.replace("\\", "\\\\")

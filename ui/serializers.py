@@ -9,7 +9,6 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def sanitize_for_json(obj: Any) -> Any:
-    """Recursively convert numpy ndarrays/scalars, timestamps, sets, and tuples into JSON-safe types."""
     if obj is None or isinstance(obj, bool):
         return obj
     if isinstance(obj, int):

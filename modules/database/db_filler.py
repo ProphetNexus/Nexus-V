@@ -1,7 +1,7 @@
 import time
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Generator, List, Optional, Set, Tuple
 import MySQLdb
 
 
@@ -14,7 +14,7 @@ class Upsert:
         self.db_pool = db_pool
 
     @contextmanager
-    def _get_cursor(self, commit: bool = False) -> Iterator[Any]:
+    def _get_cursor(self, commit: bool = False) -> Generator[Any]:
         conn = None
         cursor = None
         try:

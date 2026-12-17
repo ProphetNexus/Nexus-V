@@ -63,7 +63,6 @@ def build_graphed_cve_query(
     score_bucket: Optional[str] = None,
     kev_only: bool = False,
 ) -> tuple[str, list[Any]]:
-    """Return parameterized SQL and params matching the CVE records represented by `query_type`."""
     where_clauses = [
         "c.published > '1970-01-01 00:00:00'",
         "c.published BETWEEN %s AND %s",

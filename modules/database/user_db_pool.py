@@ -4,7 +4,6 @@ from modules.database.db_pool import build_mysql_pool
 
 
 class UserDatabasePool:
-    """Dedicated MariaDB connection pool for the NexusV_users authentication database."""
 
     _instance = None
     _lock = threading.Lock()
