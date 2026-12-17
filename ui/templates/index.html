@@ -137,9 +137,9 @@
   <script id="nexusv-config-data" type="application/json">
     {{ {
       "bearerToken": auth_token or "",
-      "apiGraphUrl": url_for("api_graph"),
-      "apiRecordsUrl": url_for("api_graph_cves"),
-      "apiCveDetailBase": url_for("api_cve_overview", cve_id="__CVE__")
+      "apiGraphUrl": url_for("dashboard.api_graph"),
+      "apiRecordsUrl": url_for("dashboard.api_graph_cves"),
+      "apiCveDetailBase": url_for("dashboard.api_cve_overview", cve_id="__CVE__")
     } | tojson }}
   </script>
 {% endblock %}
@@ -675,3 +675,4 @@
     })();
   </script>
 {% endblock %}
+

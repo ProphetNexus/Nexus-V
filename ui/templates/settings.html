@@ -10,14 +10,14 @@
 <body class="app-body">
   <nav class="top-nav">
     <div class="nav-links">
-      <a href="{{ url_for('index') }}" class="nav-link">Dashboard</a>
-      <a href="{{ url_for('settings') }}" class="nav-link active">Settings</a>
+      <a href="{{ url_for('dashboard.index') }}" class="nav-link">Dashboard</a>
+      <a href="{{ url_for('admin_sync.settings') }}" class="nav-link active">Settings</a>
     </div>
     <div class="nav-meta">
       {% if current_user %}
         <span class="user-badge">{{ current_user.username }} ({{ current_user.role }})</span>
       {% endif %}
-      <a href="{{ url_for('logout') }}" class="btn btn-secondary btn-sm">Logout</a>
+      <a href="{{ url_for('auth.logout') }}" class="btn btn-secondary btn-sm">Logout</a>
     </div>
   </nav>
 

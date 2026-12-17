@@ -11,13 +11,13 @@
 <body class="app-body">
   <nav class="top-nav">
     <div class="nav-links">
-      <a href="{{ url_for('index') }}" class="nav-link {% if active_page == 'dashboard' %}active{% endif %}">Dashboard</a>
-      <a href="{{ url_for('settings') }}" class="nav-link {% if active_page == 'settings' %}active{% endif %}">Settings</a>
+      <a href="{{ url_for('dashboard.index') }}" class="nav-link {% if active_page == 'dashboard' %}active{% endif %}">Dashboard</a>
+      <a href="{{ url_for('admin_sync.settings') }}" class="nav-link {% if active_page == 'settings' %}active{% endif %}">Settings</a>
     </div>
     {% if current_user %}
       <div class="nav-meta">
         <span class="user-badge">{{ current_user.username }} ({{ current_user.role }})</span>
-        <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Logout</a>
+        <a href="{{ url_for('auth.logout') }}" class="btn btn-ghost btn-sm">Logout</a>
       </div>
     {% endif %}
   </nav>
