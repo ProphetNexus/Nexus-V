@@ -3,13 +3,13 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 
-DEFAULT_MARKERS: Sequence[str] = ("main.py", "configs")
+DEFAULT_MARKERS: Sequence[str] = ("app.py", "configs")
 
 
 @lru_cache(maxsize=None)
 def get_project_root(
     anchor_file: Optional[str] = None,
-    fallback_parents: int = 2,
+    fallback_parents: int = 1,
     markers: Sequence[str] = DEFAULT_MARKERS,
 ) -> Path:
     start_path = Path(anchor_file).resolve() if anchor_file else Path(__file__).resolve()

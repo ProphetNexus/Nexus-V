@@ -4,80 +4,25 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{% block title %}Nexus-V{% endblock %}</title>
-  <style>
-    body {
-      margin: 0;
-      font-family: Arial, sans-serif;
-      background: #0f172a;
-      color: #e2e8f0;
-    }
-    header.topbar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 12px 24px;
-      background: #1e293b;
-      border-bottom: 1px solid #334155;
-    }
-    .nav-links a {
-      color: #cbd5e1;
-      text-decoration: none;
-      margin-right: 18px;
-      font-size: 14px;
-    }
-    .nav-links a.active {
-      color: #60a5fa;
-      font-weight: bold;
-    }
-    .user-bar {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      font-size: 13px;
-    }
-    .role-badge {
-      padding: 2px 8px;
-      border-radius: 4px;
-      background: #334155;
-      color: #f8fafc;
-      text-transform: uppercase;
-      font-size: 11px;
-    }
-    .logout-btn {
-      padding: 6px 10px;
-      border: 1px solid #475569;
-      border-radius: 4px;
-      background: #0f172a;
-      color: #f8fafc;
-      cursor: pointer;
-      font-size: 12px;
-    }
-    main.container {
-      padding: 24px;
-      max-width: 1200px;
-      margin: 0 auto;
-    }
-  </style>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
   {% block head_extra %}{% endblock %}
 </head>
-<body>
-  <header class="topbar">
+<body class="app-body">
+  <nav class="top-nav">
     <div class="nav-links">
-      <a href="{{ url_for('index') }}" class="{% if active_page == 'dashboard' %}active{% endif %}">Dashboard</a>
-      <a href="{{ url_for('settings') }}" class="{% if active_page == 'settings' %}active{% endif %}">Settings</a>
+      <a href="{{ url_for('index') }}" class="nav-link {% if active_page == 'dashboard' %}active{% endif %}">Dashboard</a>
+      <a href="{{ url_for('settings') }}" class="nav-link {% if active_page == 'settings' %}active{% endif %}">Settings</a>
     </div>
     {% if current_user %}
-      <div class="user-bar">
-        <span>Signed in as <strong>{{ current_user.username }}</strong></span>
-        <span class="role-badge">{{ current_user.role }}</span>
-        <form method="post" action="{{ url_for('logout') }}" style="margin:0;">
-          <button type="submit" class="logout-btn">Logout</button>
-        </form>
+      <div class="nav-meta">
+        <span class="user-badge">{{ current_user.username }} ({{ current_user.role }})</span>
+        <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Logout</a>
       </div>
     {% endif %}
-  </header>
+  </nav>
 
-  <main class="container">
+  <main class="page-container">
     {% block content %}{% endblock %}
   </main>
 

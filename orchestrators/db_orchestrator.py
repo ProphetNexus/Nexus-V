@@ -15,6 +15,7 @@ class DatabaseManager:
         queries_config_path: Optional[Path] = None,
     ):
         self.logger = log_manager()
+        self._owns_pool = db_pool is None
         self.pool = db_pool if db_pool is not None else DatabasePool()
         self.reader = DBReader(db_pool=self.pool, config_path=queries_config_path)
         self.filler = Upsert(self.pool)
@@ -61,7 +62,9 @@ class DatabaseManager:
     def save_mitre_framework(self, data: Dict[str, List[tuple]]) -> None:
         self.filler.save_mitre_framework(data)
 
-    def close(self) -> None:
+    def close(self, force_close_shared_pool: bool = False) -> None:
+        if not self._owns_pool and not force_close_shared_pool:
+            return
         pool_obj = getattr(self.pool, "pool", None)
         if pool_obj is not None and hasattr(pool_obj, "close"):
             try:

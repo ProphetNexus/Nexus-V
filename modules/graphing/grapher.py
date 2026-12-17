@@ -38,42 +38,23 @@ def _expand_multi_severity_buckets(
     df: pd.DataFrame, x_col: str, y_col: str, color_col: str
 ) -> tuple[pd.DataFrame, list[str]]:
     grouped = df.groupby([x_col, color_col], as_index=False, observed=False)[y_col].sum()
-    sev_counts_per_bucket = grouped.groupby(x_col, observed=False)[color_col].nunique()
+    n_sevs = grouped.groupby(x_col, observed=False)[color_col].transform("nunique")
 
-    ordered_labels: list[str] = []
-    buckets_in_order = [r for r in SCORE_RANGE_ORDER if r in set(grouped[x_col])] + [
-        r for r in grouped[x_col].unique() if r not in set(SCORE_RANGE_ORDER)
-    ]
+    score_rank = {r: i for i, r in enumerate(SCORE_RANGE_ORDER)}
+    sev_rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
 
-    rows = []
-    for bucket in buckets_in_order:
-        bucket_df = grouped[grouped[x_col] == bucket]
-        if sev_counts_per_bucket.get(bucket, 0) > 1:
-            ordered_sevs = [s for s in SEVERITY_ORDER if s in set(bucket_df[color_col])] + [
-                s for s in bucket_df[color_col].unique() if s not in set(SEVERITY_ORDER)
-            ]
-            for sev in ordered_sevs:
-                sev_rows = bucket_df[bucket_df[color_col] == sev]
-                for _, r in sev_rows.iterrows():
-                    label = f"{bucket} ({sev})"
-                    if label not in ordered_labels:
-                        ordered_labels.append(label)
-                    rows.append({
-                        x_col: label,
-                        color_col: r[color_col],
-                        y_col: r[y_col],
-                    })
-        else:
-            if bucket not in ordered_labels:
-                ordered_labels.append(bucket)
-            for _, r in bucket_df.iterrows():
-                rows.append({
-                    x_col: bucket,
-                    color_col: r[color_col],
-                    y_col: r[y_col],
-                })
+    grouped["_score_ord"] = grouped[x_col].map(lambda v: score_rank.get(v, len(SCORE_RANGE_ORDER)))
+    grouped["_sev_ord"] = grouped[color_col].map(lambda v: sev_rank.get(v, len(SEVERITY_ORDER)))
+    grouped = grouped.sort_values(["_score_ord", "_sev_ord", x_col, color_col]).drop(
+        columns=["_score_ord", "_sev_ord"]
+    )
 
-    return pd.DataFrame(rows), ordered_labels
+    grouped[x_col] = grouped[x_col].where(
+        n_sevs.loc[grouped.index] <= 1,
+        grouped[x_col].astype(str) + " (" + grouped[color_col].astype(str) + ")",
+    )
+    ordered_labels = list(dict.fromkeys(grouped[x_col].tolist()))
+    return grouped, ordered_labels
 
 
 class make_graphs:
@@ -96,7 +77,7 @@ class make_graphs:
             raise RuntimeError(f"Make_Graph failed to load config from {self.config_path}: {e}")
 
     def set_data(self, data):
-        self.data = data.copy() if data is not None else None
+        self.data = data
 
     def get_params(self, query_type):
         params = self.config.get(query_type)
@@ -143,33 +124,18 @@ class make_graphs:
             labels = {x: x_label, y: y_label, plot_y: y_label}
             color_arg = color if (color and color in df.columns) else None
             map_arg = color_map if color_arg else None
-            cat_orders = (
-                {"severity": SEVERITY_ORDER}
-                if color_arg == "severity"
-                else {}
-            )
+            cat_orders = {"severity": SEVERITY_ORDER} if color_arg == "severity" else {}
 
             match graph_type:
                 case "histogram":
                     fig = px.histogram(
-                        df,
-                        x=x,
-                        y=y,
-                        title=title,
-                        labels=labels,
-                        nbins=10,
-                        color=color_arg,
-                        color_discrete_map=map_arg,
+                        df, x=x, y=y, title=title, labels=labels, nbins=10,
+                        color=color_arg, color_discrete_map=map_arg,
                     )
                 case "line":
                     fig = px.line(
-                        df,
-                        x=x,
-                        y=plot_y,
-                        title=title,
-                        labels=labels,
-                        color=color_arg,
-                        color_discrete_map=map_arg,
+                        df, x=x, y=plot_y, title=title, labels=labels,
+                        color=color_arg, color_discrete_map=map_arg,
                     )
                 case "bar":
                     if x == "score" and x in df.columns and y in df.columns:
@@ -184,42 +150,24 @@ class make_graphs:
                             cat_orders[x] = present_ranges + extra_ranges
 
                     fig = px.bar(
-                        df,
-                        x=x,
-                        y=y,
-                        title=title,
-                        labels=labels,
-                        color=color_arg,
-                        color_discrete_map=map_arg,
-                        category_orders=cat_orders or None,
-                        barmode="relative",
+                        df, x=x, y=y, title=title, labels=labels,
+                        color=color_arg, color_discrete_map=map_arg,
+                        category_orders=cat_orders or None, barmode="relative",
                     )
                     fig.update_xaxes(type="category")
                     fig.update_layout(bargap=0.08, hovermode="x unified")
                 case "area":
                     hover_cols = self._existing_cols([x, y, plot_y, color_arg, "Daily Total"])
                     fig = px.area(
-                        df,
-                        x=x,
-                        y=plot_y,
-                        title=title,
-                        labels=labels,
-                        color=color_arg,
-                        color_discrete_map=map_arg,
-                        category_orders=cat_orders or None,
-                        hover_data=hover_cols,
+                        df, x=x, y=plot_y, title=title, labels=labels,
+                        color=color_arg, color_discrete_map=map_arg,
+                        category_orders=cat_orders or None, hover_data=hover_cols,
                     )
                 case "scatter":
                     hover_cols = self._existing_cols(["cve_id", "published", x, y, color_arg])
                     fig = px.scatter(
-                        df,
-                        x=x,
-                        y=y,
-                        title=title,
-                        labels=labels,
-                        color=color_arg,
-                        color_discrete_map=map_arg,
-                        hover_data=hover_cols,
+                        df, x=x, y=y, title=title, labels=labels,
+                        color=color_arg, color_discrete_map=map_arg, hover_data=hover_cols,
                     )
                 case _:
                     raise ValueError(f"Unknown graph type: {graph_type}")
