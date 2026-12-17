@@ -1,496 +1,747 @@
-import hmac
+from contextlib import contextmanager
+from datetime import date, datetime
+from functools import wraps
+import json
 import os
-import ipaddress
-import sys
+import secrets
 import threading
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
-from urllib.parse import urlparse
-import yaml
-from flask import Flask, jsonify, render_template, request
-
-UI_DIR = Path(__file__).resolve().parent
-if str(UI_DIR.parent) not in sys.path:
-    sys.path.insert(0, str(UI_DIR.parent))
-
-from modules.project_root import get_project_root
-
-ROOT_DIR = get_project_root(__file__, fallback_parents=1)
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
+from typing import Any, Iterator, Optional, cast
+from flask import (
+    Flask,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from modules.auth_manager import AuthManager
+from modules.database.db_filler import Upsert
+from modules.database.db_pool import DatabasePool
+from modules.database.db_reader import DBReader
+from modules.database.user_db_pool import UserDatabasePool
 from modules.logger import log_manager
+from modules.project_root import get_project_root
 from orchestrators.api_orchestrator import APIManager
+from orchestrators.db_orchestrator import DatabaseManager
 from orchestrators.graph_orchestrator import Graph_Manager
 
+
+VALID_WINDOWS = ("1-week", "2-week", "3-week", "1-month", "3-month", "6-month", "1-year")
 VALID_GRAPH_TYPES = ("bar", "line", "area", "scatter", "histogram")
-DEFAULT_UI_HOST = "127.0.0.1"
-DEFAULT_UI_PORT = 5000
-DEFAULT_UI_DEBUG = False
-DEFAULT_ALLOWED_HOSTS: Tuple[str, ...] = ("localhost", "127.0.0.1", "::1")
 
-_allowed_hosts: Set[str] = set(DEFAULT_ALLOWED_HOSTS)
-_allowed_hosts_lock = threading.Lock()
-
-_sync_lock = threading.Lock()
-_sync_state: Dict[str, Any] = {
-    "running": False,
-    "status": "idle",
-    "message": "No sync job has run yet during this session.",
-    "mode": None,
-    "sync_nvd": False,
-    "sync_mitre": False,
-    "records_processed": 0,
-    "started_at": None,
-    "finished_at": None,
-    "error": None,
-}
+_SYNC_LOCK = threading.Lock()
+_ACTIVE_SYNC_THREADS: dict[str, threading.Thread] = {}
 
 
-def _sanitize_log_value(raw_val: Any, max_len: int = 160) -> str:
-    text = str(raw_val) if raw_val is not None else ""
-    cleaned = "".join(ch if (ch.isprintable() and ch not in "\r\n") else " " for ch in text)
-    cleaned = " ".join(cleaned.split())
-    if len(cleaned) > max_len:
-        return cleaned[: max_len - 3] + "..."
-    return cleaned
+def _log_info(logger: Any, msg: str) -> None:
+    if hasattr(logger, "log_info"):
+        logger.log_info(msg)
+    elif hasattr(logger, "info"):
+        logger.info(msg)
 
 
-def _parse_bool(raw_val: Any, default: bool = False) -> bool:
-    if isinstance(raw_val, bool):
-        return raw_val
-    if isinstance(raw_val, (int, float)):
-        return bool(raw_val)
-    if isinstance(raw_val, str):
-        normalized = raw_val.strip().lower()
-        if normalized in ("1", "true", "yes", "on"):
-            return True
-        if normalized in ("0", "false", "no", "off", ""):
-            return False
-    return default
+def _log_error(logger: Any, msg: str) -> None:
+    if hasattr(logger, "log_error"):
+        logger.log_error(msg)
+    elif hasattr(logger, "error"):
+        logger.error(msg)
 
 
-def _normalize_host_token(raw_host: Any) -> Optional[str]:
-    if not isinstance(raw_host, str):
-        return None
-    token = raw_host.strip().lower()
-    if not token:
-        return None
-    if token.startswith("[") and "]" in token:
-        token = token[1 : token.index("]")]
-    elif ":" in token and token.count(":") == 1:
-        token = token.split(":", 1)[0]
-    return token.strip(".") or None
+def _sanitize_for_json(obj: Any) -> Any:
+    """Recursively convert numpy ndarrays/scalars, timestamps, sets, and tuples into JSON-safe types."""
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_sanitize_for_json(item) for item in obj]
 
+    tolist_fn = getattr(obj, "tolist", None)
+    if callable(tolist_fn):
+        return _sanitize_for_json(tolist_fn())
 
-def _configure_allowed_hosts(bind_host: str, raw_allowed_hosts: Any = None) -> None:
-    hosts: Set[str] = set(DEFAULT_ALLOWED_HOSTS)
-    normalized_bind = _normalize_host_token(bind_host)
-    if normalized_bind and normalized_bind not in ("0.0.0.0", "::"):
-        hosts.add(normalized_bind)
-
-    if isinstance(raw_allowed_hosts, (list, tuple, set)):
-        for entry in raw_allowed_hosts:
-            norm = _normalize_host_token(entry)
-            if norm:
-                hosts.add(norm)
-    elif isinstance(raw_allowed_hosts, str):
-        for part in raw_allowed_hosts.split(","):
-            norm = _normalize_host_token(part)
-            if norm:
-                hosts.add(norm)
-
-    with _allowed_hosts_lock:
-        _allowed_hosts.clear()
-        _allowed_hosts.update(hosts)
-
-
-def _get_allowed_hosts() -> Set[str]:
-    with _allowed_hosts_lock:
-        return set(_allowed_hosts)
-
-
-def _is_host_allowed(request_host_header: Optional[str]) -> bool:
-    allowed = _get_allowed_hosts()
-    if not allowed:
-        return False
-    req_host = _normalize_host_token(request_host_header)
-    if not req_host:
-        return False
-    if req_host in allowed:
-        return True
-    try:
-        ip_obj = ipaddress.ip_address(req_host)
-        for candidate in allowed:
-            try:
-                if ipaddress.ip_address(candidate) == ip_obj:
-                    return True
-            except ValueError:
-                continue
-    except ValueError:
-        pass
-    return False
-
-
-def _is_origin_allowed(origin_header: Optional[str]) -> bool:
-    if not origin_header:
-        return True
-    parsed = urlparse(origin_header.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    return _is_host_allowed(parsed.hostname)
-
-
-_configure_allowed_hosts(DEFAULT_UI_HOST)
-
-_sync_auth_token: Optional[str] = None
-_sync_auth_lock = threading.Lock()
-
-
-def _configure_sync_auth(raw_token: Any = None) -> None:
-    token: Optional[str] = None
-    if isinstance(raw_token, str) and raw_token.strip():
-        token = raw_token.strip()
-    elif isinstance(raw_token, (int, float)) and not isinstance(raw_token, bool):
-        token = str(raw_token).strip() or None
-
-    if not token:
-        env_token = os.environ.get("NEXUSV_SYNC_TOKEN", "").strip()
-        if env_token:
-            token = env_token
-
-    with _sync_auth_lock:
-        _sync_auth_token = token
-
-
-def _extract_request_token() -> Optional[str]:
-    header_token = request.headers.get("X-NexusV-Sync-Token")
-    if isinstance(header_token, str) and header_token.strip():
-        return header_token.strip()
-
-    auth_header = request.headers.get("Authorization")
-    if isinstance(auth_header, str) and auth_header.strip():
-        parts = auth_header.strip().split(None, 1)
-        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
-            return parts[1].strip()
-
-    return None
-
-
-def _authorize_sync_request() -> Tuple[bool, int, str]:
-    with _sync_auth_lock:
-        expected = _sync_auth_token
-
-    if not expected:
-        return False, 503, "Sync authentication token is not configured."
-
-    provided = _extract_request_token()
-    if not provided:
-        return False, 401, "Authentication required for sync endpoint."
-
-    if not hmac.compare_digest(provided, expected):
-        return False, 403, "Invalid sync authentication credentials."
-
-    return True, 200, ""
-
-
-_configure_sync_auth()
-
-app = Flask(
-    __name__,
-    template_folder=str(UI_DIR / "templates"),
-    static_folder=str(UI_DIR / "static"),
-)
-
-
-@app.before_request  # type: ignore[misc]
-def _enforce_host_and_origin():
-    if not _is_host_allowed(request.headers.get("Host") or request.host):
-        return jsonify({"error": "Invalid Host header."}), 400
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        origin = request.headers.get("Origin")
-        if origin and not _is_origin_allowed(origin):
-            return jsonify({"error": "Cross-origin request rejected."}), 403
-    return None
-
-
-def _resolve_cert_path(raw_path: Any, root: Path) -> Optional[Path]:
-    if not isinstance(raw_path, str):
-        return None
-    cleaned = raw_path.strip()
-    if not cleaned:
-        return None
-    candidate = Path(cleaned)
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    return candidate.resolve()
-
-
-def get_ui_config(
-    config_path: Optional[Path] = None,
-) -> Tuple[str, int, Optional[Tuple[str, str]], bool]:
-    logger = log_manager()
-    root = get_project_root(__file__, fallback_parents=1)
-    target_path = Path(config_path) if config_path else root / "configs" / "ui.conf"
-
-    host = DEFAULT_UI_HOST
-    port = DEFAULT_UI_PORT
-    debug = DEFAULT_UI_DEBUG
-    ssl_context: Optional[Tuple[str, str]] = None
-    raw_allowed_hosts: Any = None
-    raw_sync_token: Any = None
-
-    if target_path.exists():
+    item_fn = getattr(obj, "item", None)
+    if callable(item_fn):
         try:
-            with open(target_path, "r", encoding="utf-8") as f:
-                loaded = yaml.safe_load(f) or {}
-            ui_cfg = loaded.get("ui", {}) if isinstance(loaded, dict) else {}
-            if isinstance(ui_cfg, dict):
-                raw_host = ui_cfg.get("host")
-                if isinstance(raw_host, str) and raw_host.strip():
-                    host = raw_host.strip()
+            return _sanitize_for_json(item_fn())
+        except Exception:
+            pass
 
-                raw_port = ui_cfg.get("port")
-                if raw_port is not None and str(raw_port).strip() != "":
-                    parsed_port = int(raw_port)
-                    if 1 <= parsed_port <= 65535:
-                        port = parsed_port
+    isoformat_fn = getattr(obj, "isoformat", None)
+    if callable(isoformat_fn):
+        try:
+            return isoformat_fn()
+        except Exception:
+            pass
 
-                debug = _parse_bool(ui_cfg.get("debug"), default=DEFAULT_UI_DEBUG)
-                raw_allowed_hosts = ui_cfg.get("allowed_hosts")
-                raw_sync_token = ui_cfg.get("sync_api_token")
-
-                cert_path = _resolve_cert_path(ui_cfg.get("ssl_cert"), root)
-                key_path = _resolve_cert_path(ui_cfg.get("ssl_key"), root)
-
-                if cert_path or key_path:
-                    if not cert_path or not key_path:
-                        raise ValueError(
-                            "Incomplete TLS configuration in ui.conf: both ssl_cert and ssl_key are required when TLS is configured."
-                        )
-                    if not cert_path.exists() or not key_path.exists():
-                        raise ValueError(
-                            f"TLS cert or key file not found (cert={cert_path}, key={key_path}). Cannot start without TLS."
-                        )
-                    ssl_context = (str(cert_path), str(key_path))
-        except ValueError:
-            raise
-        except Exception as e:
-            logger.log_error(f"Failed to load UI config from {target_path}: {e}")
-            raise ValueError(f"Invalid UI configuration in {target_path}.") from e
-
-    _configure_allowed_hosts(host, raw_allowed_hosts=raw_allowed_hosts)
-    _configure_sync_auth(raw_sync_token)
-    return host, port, ssl_context, debug
+    return str(obj)
 
 
-def _update_sync_state(**kwargs: Any) -> None:
-    with _sync_lock:
-        _sync_state.update(kwargs)
-
-
-def _get_sync_state() -> Dict[str, Any]:
-    with _sync_lock:
-        return dict(_sync_state)
-
-
-def _execute_sync_job(
-    sync_nvd: bool,
-    sync_mitre: bool,
-    mode: str,
-    days: Optional[int],
-    use_last_sync: bool,
-) -> None:
-    logger = log_manager()
-    manager: Optional[APIManager] = None
-    processed = 0
+def _figure_to_dict(fig_obj: Any) -> Optional[dict[str, Any]]:
+    """Serialize a Plotly Figure (or figure-like object) cleanly into a JSON-ready dict."""
+    if fig_obj is None:
+        return None
     try:
-        manager = APIManager()
+        import plotly.io as pio
 
-        if sync_mitre:
-            _update_sync_state(message="Syncing MITRE ATT&CK matrices...")
-            manager.run_mitre_sync()
+        to_json_fn = getattr(pio, "to_json", None)
+        if callable(to_json_fn):
+            raw_json = to_json_fn(fig_obj)
+            if isinstance(raw_json, str):
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, dict):
+                    return _sanitize_for_json(parsed)
+    except Exception:
+        pass
 
-        if sync_nvd:
-            _update_sync_state(message=f"Syncing NVD CVEs (mode={mode})...")
-            processed = manager.run_nvd_sync(
-                mode=mode,
-                days=days,
-                use_last_sync=use_last_sync,
-            )
+    to_plotly_json_fn = getattr(fig_obj, "to_plotly_json", None)
+    if callable(to_plotly_json_fn):
+        return _sanitize_for_json(to_plotly_json_fn())
 
-        finished = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        _update_sync_state(
-            running=False,
-            status="completed",
-            message=f"Sync completed. CVE records processed: {processed}.",
-            records_processed=processed,
-            finished_at=finished,
-            error=None,
+    to_json_method = getattr(fig_obj, "to_json", None)
+    if callable(to_json_method):
+        raw = to_json_method()
+        if isinstance(raw, str):
+            try:
+                return _sanitize_for_json(json.loads(raw))
+            except Exception:
+                return {"raw_json": raw}
+        return _sanitize_for_json(raw)
+
+    return None
+
+
+def _get_summary_stats(db_reader: DBReader) -> dict:
+    for q_name in ("summary_stats", "dashboard_stats", "cve_summary"):
+        if q_name in db_reader.premade_queries:
+            df = db_reader.run_query(q_name)
+            if not df.empty:
+                return _sanitize_for_json(df.iloc[0].to_dict())
+    return {}
+
+
+def _get_recent_cves(db_reader: DBReader, limit: int = 25) -> list:
+    for q_name in ("recent_cves", "latest_cves", "cves_recent"):
+        if q_name in db_reader.premade_queries:
+            df = db_reader.run_query(q_name, params=(int(limit),))
+            return _sanitize_for_json(df.to_dict(orient="records"))
+    return []
+
+
+def get_ui_config() -> dict:
+    root_dir = get_project_root(__file__, fallback_parents=2)
+    ui_conf_path = root_dir / "configs" / "ui.conf"
+    cfg: dict[str, Any] = {
+        "host": os.environ.get("NEXUSV_UI_HOST", "127.0.0.1"),
+        "port": int(os.environ.get("NEXUSV_UI_PORT", "5000")),
+        "ssl_context": None,
+        "debug": os.environ.get("NEXUSV_UI_DEBUG", "false").lower() == "true",
+    }
+    if ui_conf_path.exists():
+        try:
+            import yaml
+
+            with open(ui_conf_path, "r", encoding="utf-8") as f:
+                loaded = yaml.safe_load(f) or {}
+            ui_section = loaded.get("ui", loaded) if isinstance(loaded, dict) else {}
+            if isinstance(ui_section, dict):
+                if "host" in ui_section and ui_section["host"] is not None:
+                    cfg["host"] = str(ui_section["host"])
+                if "port" in ui_section and ui_section["port"] is not None:
+                    cfg["port"] = int(ui_section["port"])
+                if "ssl_context" in ui_section:
+                    cfg["ssl_context"] = ui_section["ssl_context"]
+                if "debug" in ui_section:
+                    cfg["debug"] = bool(ui_section["debug"])
+        except Exception:
+            pass
+    return cfg
+
+
+def _build_visualizations_catalog(gm: Graph_Manager) -> list[dict[str, Any]]:
+    catalog: list[dict[str, Any]] = []
+    raw_cfg = getattr(getattr(gm, "grapher", None), "config", {}) or {}
+    for key, cfg in raw_cfg.items():
+        if not isinstance(cfg, dict):
+            cfg = {}
+        catalog.append(
+            {
+                "key": str(key),
+                "title": str(cfg.get("title") or key),
+                "default_type": str(cfg.get("graph_type") or "line"),
+                "description": str(cfg.get("description") or ""),
+            }
         )
-    except Exception as e:
-        finished = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        current_count = getattr(manager, "last_nvd_processed", processed) if manager else processed
-        logger.log_error(f"UI Sync Job Failed: {e}")
-        _update_sync_state(
-            running=False,
-            status="failed",
-            message="Database sync failed. Check server logs for details.",
-            records_processed=max(processed, current_count),
-            finished_at=finished,
-            error="Database sync failed.",
+    return catalog
+
+
+def _invoke_source_sync(db_pool: DatabasePool, source: str, sync_mode: str) -> int:
+    """Execute real NVD or MITRE sync via APIManager."""
+    db_manager = DatabaseManager(db_pool=db_pool)
+    api_manager = APIManager(db_manager=db_manager)
+    try:
+        if source == "nvd":
+            nvd_mode = "full" if sync_mode == "full" else "lastmod"
+            processed = api_manager.run_nvd_sync(mode=nvd_mode)
+            return int(processed or 0)
+        if source == "mitre":
+            matrices_synced = api_manager.run_mitre_sync()
+            return int(matrices_synced or 0)
+        raise ValueError(f"Unsupported sync source: {source}")
+    finally:
+        api_manager.close()
+        db_manager.close()
+
+
+def _run_sync_worker(
+    db_pool: DatabasePool,
+    upsert_manager: Upsert,
+    logger: Any,
+    source: str,
+    sync_mode: str,
+    triggered_by: str,
+) -> None:
+    sync_key = "nvd_cves" if source == "nvd" else ("mitre_attack" if source == "mitre" else source)
+    mode_label = f"{sync_mode}:{source}"
+    try:
+        processed = _invoke_source_sync(db_pool=db_pool, source=source, sync_mode=sync_mode)
+        upsert_manager.record_sync(
+            sync_key=sync_key,
+            mode=mode_label,
+            status="completed",
+            records_processed=processed,
+        )
+        upsert_manager.record_sync(
+            sync_key="ui_sync_request",
+            mode=mode_label,
+            status="completed",
+            records_processed=processed,
+        )
+        _log_info(
+            logger,
+            f"Sync completed (source={source}, mode={sync_mode}, records_processed={processed}, triggered_by='{triggered_by}').",
+        )
+    except Exception as exc:
+        try:
+            upsert_manager.record_sync(
+                sync_key=sync_key,
+                mode=mode_label,
+                status="failed",
+                records_processed=0,
+            )
+            upsert_manager.record_sync(
+                sync_key="ui_sync_request",
+                mode=mode_label,
+                status="failed",
+                records_processed=0,
+            )
+        except Exception:
+            pass
+        _log_error(
+            logger,
+            f"Sync failed (source={source}, mode={sync_mode}, triggered_by='{triggered_by}'): {exc}",
         )
     finally:
-        if manager is not None:
-            manager.close()
+        with _SYNC_LOCK:
+            _ACTIVE_SYNC_THREADS.pop(source, None)
 
 
-@app.route("/")
-def index():
-    gm = Graph_Manager()
-    graphs = [
-        {
-            "key": key,
-            "title": cfg.get("title", key),
-            "default_type": cfg.get("graph_type", "line"),
-        }
-        for key, cfg in gm.grapher.config.items()
-    ]
-    return render_template(
-        "index.html",
-        active_page="dashboard",
-        graphs=graphs,
-        graph_types=VALID_GRAPH_TYPES,
-    )
+@contextmanager
+def _capture_plotly_figures() -> Iterator[list[Any]]:
+    captured: list[Any] = []
+    orig_show = None
+    fig_cls: Any = None
+    try:
+        import plotly.graph_objects as go
 
+        fig_cls = go.Figure
+        orig_show = fig_cls.show
 
-@app.route("/settings")
-def settings():
-    return render_template(
-        "settings.html",
-        active_page="settings",
-        sync_state=_get_sync_state(),
-    )
+        def _non_opening_show(self: Any, *args: Any, **kwargs: Any) -> Any:
+            captured.append(self)
+            return self
 
-
-@app.route("/api/graph")
-def api_graph():
-    logger = log_manager()
-    query_type = request.args.get("query_type", "cve_score_distribution")
-    window_type = request.args.get("window_type", "1-month")
-    raw_graph_type = (request.args.get("graph_type") or "").strip().lower()
-    graph_type = raw_graph_type if raw_graph_type in VALID_GRAPH_TYPES else None
-
-    smooth_raw = (request.args.get("smooth") or "").strip()
-    smooth: Optional[int] = None
-    if smooth_raw:
-        try:
-            parsed_smooth = int(smooth_raw)
-            if parsed_smooth > 0:
-                smooth = parsed_smooth
-        except ValueError:
-            return jsonify({"error": "Smoothing window must be a positive integer."}), 400
+        fig_cls.show = _non_opening_show
+    except Exception:
+        pass
 
     try:
-        gm = Graph_Manager()
-        fig_json = gm.make_graph(
-            query_type=query_type,
-            window_type=window_type,
-            graph_type=graph_type,
-            smooth=smooth,
-            return_fig=True,
+        yield captured
+    finally:
+        if fig_cls is not None and orig_show is not None:
+            fig_cls.show = orig_show
+
+
+def _extract_graph_payload(result: Any, captured_figs: list[Any], fallback_title: str) -> dict[str, Any]:
+    raw_target: Any = result
+    if raw_target is None and captured_figs:
+        raw_target = captured_figs[-1]
+
+    if isinstance(raw_target, dict):
+        payload = _sanitize_for_json(dict(raw_target))
+        for fig_key in ("figure", "chart", "plotly"):
+            if fig_key in payload and payload[fig_key] is not None:
+                converted = _figure_to_dict(payload[fig_key])
+                if converted is not None:
+                    payload[fig_key] = converted
+        payload.setdefault("title", fallback_title)
+        return payload
+
+    fig_dict = _figure_to_dict(cast(Any, raw_target))
+    if fig_dict is not None:
+        return {"title": fallback_title, "figure": fig_dict}
+
+    if isinstance(raw_target, str):
+        stripped = raw_target.strip()
+        if stripped.startswith("<"):
+            return {"title": fallback_title, "html": raw_target}
+        return {"title": fallback_title, "image_url": raw_target}
+
+    return {"title": fallback_title, "value": _sanitize_for_json(raw_target)}
+
+
+def create_app() -> Flask:
+    root_dir = get_project_root(__file__, fallback_parents=2)
+    ui_dir = root_dir / "ui"
+
+    flask_app = Flask(
+        __name__,
+        template_folder=str(ui_dir / "templates"),
+        static_folder=str(ui_dir / "static"),
+    )
+
+    secret_key = (os.environ.get("FLASK_SECRET_KEY") or "").strip()
+    if not secret_key:
+        secret_key = secrets.token_hex(32)
+    flask_app.secret_key = secret_key
+    flask_app.config["SESSION_COOKIE_HTTPONLY"] = True
+    flask_app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+    logger = log_manager()
+    db_pool = DatabasePool()
+    user_db_pool = UserDatabasePool()
+    db_reader = DBReader(db_pool=db_pool)
+    auth_manager = AuthManager(db_pool=user_db_pool)
+    upsert_manager = Upsert(db_pool=db_pool)
+    graph_manager = Graph_Manager()
+
+    with flask_app.app_context():
+        auth_manager.ensure_tables()
+
+    def _extract_bearer_token() -> str:
+        auth_header = (request.headers.get("Authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            return auth_header[7:].strip()
+        return ""
+
+    @flask_app.before_request
+    def enforce_initial_admin_and_load_user():
+        g.current_user = None
+        g.active_token = None
+
+        if request.endpoint == "static":
+            return None
+
+        if auth_manager.needs_initial_admin():
+            if request.endpoint in ("setup_admin", "api_setup_admin"):
+                return None
+            if request.path.startswith("/api/") or request.is_json:
+                return jsonify(
+                    {
+                        "ok": False,
+                        "error": "Initial admin account must be created before using the application.",
+                        "setup_required": True,
+                    }
+                ), 428
+            return redirect(url_for("setup_admin"))
+
+        bearer = _extract_bearer_token()
+        if bearer:
+            token_user = auth_manager.validate_token(bearer)
+            if token_user:
+                g.current_user = token_user
+                g.active_token = bearer
+                return None
+
+        session_token = session.get("auth_token")
+        if session_token:
+            token_user = auth_manager.validate_token(session_token)
+            if token_user:
+                g.current_user = token_user
+                g.active_token = session_token
+            else:
+                session.clear()
+        return None
+
+    def login_required(fn: Any) -> Any:
+        @wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if not getattr(g, "current_user", None):
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({"ok": False, "error": "Authentication required."}), 401
+                return redirect(url_for("login", next=request.path))
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    def admin_required(fn: Any) -> Any:
+        @wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            user = getattr(g, "current_user", None)
+            if not user:
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({"ok": False, "error": "Authentication required."}), 401
+                return redirect(url_for("login", next=request.path))
+            if user.get("role") != "admin":
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({"ok": False, "error": "Admin privileges required."}), 403
+                return render_template(
+                    "settings.html",
+                    active_page="settings",
+                    current_user=user,
+                    auth_token=g.active_token,
+                    error_message="Admin privileges are required to perform this action.",
+                    db_stats=_get_summary_stats(db_reader),
+                    visualizations=_build_visualizations_catalog(graph_manager),
+                    valid_windows=VALID_WINDOWS,
+                    valid_graph_types=VALID_GRAPH_TYPES,
+                ), 403
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    @flask_app.route("/setup", methods=["GET", "POST"])
+    def setup_admin():
+        if not auth_manager.needs_initial_admin():
+            return redirect(url_for("login"))
+
+        error_msg = None
+        submitted_username = ""
+
+        if request.method == "POST":
+            submitted_username = (request.form.get("username") or "").strip()
+            password = request.form.get("password") or ""
+            confirm_password = request.form.get("confirm_password") or ""
+
+            if password != confirm_password:
+                error_msg = "Passwords do not match."
+            else:
+                try:
+                    auth_manager.create_initial_admin(submitted_username, password)
+                    auth_result = auth_manager.authenticate_and_issue_token(submitted_username, password)
+                    if auth_result:
+                        session.clear()
+                        session["auth_token"] = auth_result["token"]
+                        session["username"] = auth_result["username"]
+                        session["role"] = auth_result["role"]
+                    _log_info(logger, f"Initial admin account '{submitted_username}' created.")
+                    return redirect(url_for("index"))
+                except ValueError as exc:
+                    error_msg = str(exc)
+
+        return render_template(
+            "setup_admin.html",
+            error_message=error_msg,
+            username=submitted_username,
         )
-        return jsonify({"fig": fig_json})
-    except Exception as e:
-        safe_query = _sanitize_log_value(query_type)
-        safe_window = _sanitize_log_value(window_type)
-        safe_err = _sanitize_log_value(e)
-        logger.log_error(
-            f"Graph API error for query_type={safe_query!r} window={safe_window!r}: {safe_err}"
-        )
-        return jsonify({"error": "Failed to generate chart."}), 500
 
+    @flask_app.route("/api/setup-admin", methods=["POST"])
+    def api_setup_admin():
+        if not auth_manager.needs_initial_admin():
+            return jsonify({"ok": False, "error": "Initial admin already exists."}), 409
 
-@app.route("/api/sync", methods=["POST"])
-def api_sync():
-    authorized, status_code, auth_error = _authorize_sync_request()
-    if not authorized:
-        return jsonify({"error": auth_error}), status_code
+        payload = request.get_json(silent=True) or {}
+        username = (payload.get("username") or "").strip()
+        password = payload.get("password") or ""
+        confirm_password = payload.get("confirm_password")
+        if confirm_password is not None and password != confirm_password:
+            return jsonify({"ok": False, "error": "Passwords do not match."}), 400
 
-    if not request.is_json:
-        return jsonify({"error": "Content-Type must be application/json."}), 415
-
-    origin = request.headers.get("Origin")
-    if origin and not _is_origin_allowed(origin):
-        return jsonify({"error": "Cross-origin request rejected."}), 403
-
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "Request body must be a valid JSON object."}), 400
-    sync_nvd = bool(data.get("sync_nvd", True))
-    sync_mitre = bool(data.get("sync_mitre", False))
-    mode = str(data.get("mode", "lastmod")).strip().lower()
-    if mode not in ("lastmod", "full"):
-        return jsonify({"error": "Invalid sync mode. Use 'lastmod' or 'full'."}), 400
-
-    if not sync_nvd and not sync_mitre:
-        return jsonify({"error": "Select at least one data source (NVD CVEs or MITRE ATT&CK)."}), 400
-
-    days_raw = data.get("days")
-    days: Optional[int] = None
-    if days_raw not in (None, "", False):
         try:
-            days_val = int(days_raw)
-            if days_val <= 0:
-                return jsonify({"error": "Lookback days must be greater than 0."}), 400
-            days = days_val
-        except (TypeError, ValueError):
-            return jsonify({"error": "Lookback days must be a valid number."}), 400
+            user_id = auth_manager.create_initial_admin(username, password)
+            auth_result = auth_manager.authenticate_and_issue_token(username, password)
+            if auth_result:
+                session.clear()
+                session["auth_token"] = auth_result["token"]
+                session["username"] = auth_result["username"]
+                session["role"] = auth_result["role"]
+            _log_info(logger, f"Initial admin account '{username}' created via API.")
+            return jsonify(
+                {
+                    "ok": True,
+                    "user_id": user_id,
+                    "username": username,
+                    "role": "admin",
+                    "token": auth_result["token"] if auth_result else None,
+                }
+            ), 201
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
 
-    use_last_sync = (mode == "lastmod") and (days is None)
+    @flask_app.route("/login", methods=["GET", "POST"])
+    def login():
+        if auth_manager.needs_initial_admin():
+            return redirect(url_for("setup_admin"))
+        if getattr(g, "current_user", None):
+            return redirect(url_for("index"))
 
-    with _sync_lock:
-        if _sync_state["running"]:
-            return jsonify({"error": "A database sync is already running.", "state": dict(_sync_state)}), 409
+        error_msg = None
+        next_url = request.args.get("next") or url_for("index")
+        if not next_url.startswith("/"):
+            next_url = url_for("index")
 
-        started = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        _sync_state.update(
+        if request.method == "POST":
+            username = (request.form.get("username") or "").strip()
+            password = request.form.get("password") or ""
+            auth_result = auth_manager.authenticate_and_issue_token(username, password)
+            if auth_result:
+                session.clear()
+                session["auth_token"] = auth_result["token"]
+                session["username"] = auth_result["username"]
+                session["role"] = auth_result["role"]
+                _log_info(
+                    logger,
+                    f"User '{auth_result['username']}' (role={auth_result['role']}) logged in.",
+                )
+                return redirect(next_url)
+            error_msg = "Invalid username or password."
+
+        return render_template("login.html", error_message=error_msg, next_url=next_url)
+
+    @flask_app.route("/logout", methods=["POST", "GET"])
+    def logout():
+        token_to_revoke = getattr(g, "active_token", None) or session.get("auth_token")
+        if token_to_revoke:
+            auth_manager.revoke_token(token_to_revoke)
+        session.clear()
+        return redirect(url_for("login"))
+
+    @flask_app.route("/")
+    @login_required
+    def index():
+        stats = _get_summary_stats(db_reader)
+        recent_cves = _get_recent_cves(db_reader, limit=25)
+        visualizations = _build_visualizations_catalog(graph_manager)
+        default_viz = visualizations[0]["key"] if visualizations else ""
+        return render_template(
+            "index.html",
+            active_page="dashboard",
+            current_user=g.current_user,
+            auth_token=g.active_token,
+            stats=stats,
+            recent_cves=recent_cves,
+            visualizations=visualizations,
+            default_visualization=default_viz,
+            valid_windows=VALID_WINDOWS,
+            valid_graph_types=VALID_GRAPH_TYPES,
+        )
+
+    @flask_app.route("/api/visualizations", methods=["GET"])
+    @login_required
+    def api_visualizations():
+        return jsonify(
             {
-                "running": True,
-                "status": "running",
-                "message": "Starting sync job...",
-                "mode": mode,
-                "sync_nvd": sync_nvd,
-                "sync_mitre": sync_mitre,
-                "records_processed": 0,
-                "started_at": started,
-                "finished_at": None,
-                "error": None,
+                "ok": True,
+                "visualizations": _build_visualizations_catalog(graph_manager),
+                "windows": list(VALID_WINDOWS),
+                "graph_types": list(VALID_GRAPH_TYPES),
             }
         )
 
-    worker = threading.Thread(
-        target=_execute_sync_job,
-        args=(sync_nvd, sync_mitre, mode, days, use_last_sync),
-        daemon=True,
-    )
-    worker.start()
+    @flask_app.route("/api/graph", methods=["GET", "POST"])
+    @login_required
+    def api_graph():
+        src = request.get_json(silent=True) if request.method == "POST" else request.args
+        src = src or {}
 
-    return jsonify({"status": "started", "state": _get_sync_state()}), 202
+        query_type = str(
+            src.get("query_type")
+            or src.get("visualization")
+            or src.get("graph_key")
+            or ""
+        ).strip()
+        catalog = _build_visualizations_catalog(graph_manager)
+        valid_keys = {item["key"] for item in catalog}
+        if not query_type and catalog:
+            query_type = catalog[0]["key"]
+        if query_type not in valid_keys:
+            return jsonify({"ok": False, "error": f"Unknown visualization '{query_type}'."}), 400
+
+        window_type = str(src.get("window_type") or src.get("window") or "1-month").strip()
+        if window_type not in VALID_WINDOWS:
+            return jsonify({"ok": False, "error": f"Invalid window_type '{window_type}'."}), 400
+
+        raw_override = src.get("graph_type")
+        graph_type: Optional[str] = None
+        if raw_override not in (None, "", "default", "config"):
+            graph_type = str(raw_override).strip().lower()
+            if graph_type not in VALID_GRAPH_TYPES:
+                return jsonify({"ok": False, "error": f"Invalid graph_type '{graph_type}'."}), 400
+
+        raw_smooth = src.get("smooth")
+        smooth_val: Optional[int] = None
+        if raw_smooth not in (None, "", "default"):
+            try:
+                smooth_val = int(raw_smooth)
+                if smooth_val <= 1:
+                    smooth_val = None
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": "Smoothing window must be an integer."}), 400
+
+        try:
+            with _capture_plotly_figures() as captured_figs:
+                raw_result = graph_manager.make_graph(
+                    query_type=query_type,
+                    window_type=window_type,
+                    graph_type=graph_type,
+                    smooth=smooth_val,
+                )
+            title = next((item["title"] for item in catalog if item["key"] == query_type), query_type)
+            payload = _extract_graph_payload(raw_result, captured_figs, title)
+            return jsonify(
+                {
+                    "ok": True,
+                    "query_type": query_type,
+                    "window_type": window_type,
+                    "graph_type": graph_type,
+                    "smooth": smooth_val,
+                    "graph": payload,
+                }
+            )
+        except Exception as exc:
+            _log_error(logger, f"Graph generation failed for '{query_type}': {exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @flask_app.route("/settings")
+    @login_required
+    def settings():
+        stats = _get_summary_stats(db_reader)
+        return render_template(
+            "settings.html",
+            active_page="settings",
+            current_user=g.current_user,
+            auth_token=g.active_token,
+            error_message=None,
+            db_stats=stats,
+            visualizations=_build_visualizations_catalog(graph_manager),
+            valid_windows=VALID_WINDOWS,
+            valid_graph_types=VALID_GRAPH_TYPES,
+        )
+
+    @flask_app.route("/api/sync", methods=["POST"])
+    @admin_required
+    def api_sync():
+        payload = request.get_json(silent=True) or {}
+        sync_mode = str(payload.get("mode") or "incremental").strip().lower()
+        if sync_mode not in ("incremental", "full"):
+            sync_mode = "incremental"
+
+        raw_sources = payload.get("sources")
+        if isinstance(raw_sources, list) and raw_sources:
+            sources = [str(s).strip().lower() for s in raw_sources if str(s).strip()]
+        else:
+            single = str(payload.get("source") or "all").strip().lower()
+            sources = ["nvd", "mitre"] if single == "all" else [single]
+
+        source_label = ",".join(sources) if sources else "all"
+        admin_username = g.current_user["username"]
+        try:
+            last_nvd_sync = upsert_manager.get_last_sync("nvd_cves")
+            last_mitre_sync = upsert_manager.get_last_sync("mitre_attack")
+            upsert_manager.record_sync(
+                sync_key="ui_sync_request",
+                mode=f"{sync_mode}:{source_label}",
+                status="queued",
+                records_processed=0,
+            )
+            _log_info(
+                logger,
+                f"Sync requested (mode={sync_mode}, sources={sources}) by admin '{admin_username}'.",
+            )
+
+            started_sources: list[str] = []
+            already_running: list[str] = []
+            with _SYNC_LOCK:
+                for src_name in sources:
+                    existing = _ACTIVE_SYNC_THREADS.get(src_name)
+                    if existing and existing.is_alive():
+                        already_running.append(src_name)
+                        continue
+                    t = threading.Thread(
+                        target=_run_sync_worker,
+                        kwargs={
+                            "db_pool": db_pool,
+                            "upsert_manager": upsert_manager,
+                            "logger": logger,
+                            "source": src_name,
+                            "sync_mode": sync_mode,
+                            "triggered_by": admin_username,
+                        },
+                        name=f"nexusv-sync-{src_name}",
+                        daemon=True,
+                    )
+                    _ACTIVE_SYNC_THREADS[src_name] = t
+                    t.start()
+                    started_sources.append(src_name)
+
+            return jsonify(
+                {
+                    "ok": True,
+                    "triggered_by": admin_username,
+                    "mode": sync_mode,
+                    "sources": sources,
+                    "started_sources": started_sources,
+                    "already_running": already_running,
+                    "source": source_label,
+                    "last_nvd_sync": last_nvd_sync.isoformat() if last_nvd_sync else None,
+                    "last_mitre_sync": last_mitre_sync.isoformat() if last_mitre_sync else None,
+                }
+            )
+        except Exception as exc:
+            _log_error(logger, f"Sync failed for admin '{admin_username}': {exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @flask_app.route("/api/sync/status", methods=["GET"])
+    @login_required
+    def api_sync_status():
+        with _SYNC_LOCK:
+            running_sources = [k for k, t in _ACTIVE_SYNC_THREADS.items() if t.is_alive()]
+
+        latest_ui_sync = None
+        try:
+            df = db_reader.run_query(
+                "SELECT sync_key, mode, status, records_processed, updated_at FROM sync_status WHERE sync_key = %s ORDER BY id DESC LIMIT 1",
+                params=("ui_sync_request",),
+            )
+            if not df.empty:
+                latest_ui_sync = _sanitize_for_json(df.iloc[0].to_dict())
+        except Exception:
+            latest_ui_sync = None
+
+        return jsonify(
+            {
+                "ok": True,
+                "running": len(running_sources) > 0,
+                "running_sources": running_sources,
+                "latest": latest_ui_sync,
+            }
+        )
+
+    return flask_app
 
 
-@app.route("/api/sync/status")
-def api_sync_status():
-    return jsonify(_get_sync_state())
+app = create_app()
 
 
 if __name__ == "__main__":
-    ui_host, ui_port, ui_ssl_context, ui_debug = get_ui_config()
+    ui_cfg = get_ui_config()
     app.run(
-        host=ui_host,
-        port=ui_port,
-        ssl_context=ui_ssl_context,
-        debug=ui_debug,
-        use_reloader=ui_debug,
+        host=ui_cfg["host"],
+        port=ui_cfg["port"],
+        ssl_context=ui_cfg["ssl_context"],
+        debug=ui_cfg["debug"],
     )

@@ -103,6 +103,7 @@ def run_ui(
     host: Optional[str] = None,
     port: Optional[int] = None,
     debug: Optional[bool] = None,
+    use_reloader: Optional[bool] = None,
 ) -> None:
     logger = log_manager()
     log_dir = logger.log_path
@@ -111,6 +112,7 @@ def run_ui(
         port=port,
         debug=debug,
     )
+    reloader_enabled = debug_enabled if use_reloader is None else bool(use_reloader)
     scheme = "https" if cfg_ssl_context else "http"
     try:
         print(f"\n[Nexus-V]: Starting Flask UI at {scheme}://{bind_host}:{bind_port}")
@@ -119,7 +121,7 @@ def run_ui(
             port=bind_port,
             ssl_context=cfg_ssl_context,
             debug=debug_enabled,
-            use_reloader=debug_enabled,
+            use_reloader=reloader_enabled,
         )
     except KeyboardInterrupt:
         print("\n[Nexus-V]: Flask UI stopped (interrupted by user).")
@@ -296,7 +298,7 @@ def run_interactive_menu() -> None:
         elif choice == "2":
             _run_db_sync_menu()
         elif choice == "3":
-            run_ui(debug=None)
+            run_ui(debug=None, use_reloader=False)
         else:
             print("Invalid option. Choose 1, 2, 3, or q.")
 

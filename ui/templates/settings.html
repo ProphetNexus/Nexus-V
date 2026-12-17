@@ -1,225 +1,189 @@
-{% extends "base.html" %}
-
-{% block title %}Nexus-V | Settings{% endblock %}
-
-{% block content %}
-<section class="settings-section">
-    <div class="section-header">
-        <div>
-            <h2>Database Synchronization</h2>
-            <p class="section-desc">Trigger incremental updates or full catalog pulls from NVD and MITRE ATT&amp;CK.</p>
-        </div>
-        <span id="sync-badge" class="status-badge status-{{ sync_state.status }}">
-            {{ sync_state.status | upper }}
-        </span>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings - Nexus-V</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body class="app-body">
+  <nav class="top-nav">
+    <div class="nav-links">
+      <a href="{{ url_for('index') }}" class="nav-link">Dashboard</a>
+      <a href="{{ url_for('settings') }}" class="nav-link active">Settings</a>
     </div>
+    <div class="nav-meta">
+      {% if current_user %}
+        <span class="user-badge">{{ current_user.username }} ({{ current_user.role }})</span>
+      {% endif %}
+      <a href="{{ url_for('logout') }}" class="btn btn-secondary btn-sm">Logout</a>
+    </div>
+  </nav>
 
-    <div class="sync-grid">
-        <div class="sync-card">
-            <h3>1. Recent Records Update (Incremental / Lastmod)</h3>
-            <p class="card-muted">
-                Pulls recently modified records using saved sync state, or specify a custom lookback window in days.
-            </p>
+  <main class="page-container">
+    <header class="page-header">
+      <h1>Settings</h1>
+      <p class="subtitle">Manage threat intelligence synchronization</p>
+    </header>
 
-            <div class="form-row">
-                <label class="checkbox-label">
-                    <input type="checkbox" id="inc-sync-nvd" checked>
-                    <span>Sync NVD CVEs</span>
-                </label>
-                <label class="checkbox-label">
-                    <input type="checkbox" id="inc-sync-mitre">
-                    <span>Sync MITRE ATT&amp;CK</span>
-                </label>
+    {% if error_message %}
+      <div class="alert alert-error">{{ error_message }}</div>
+    {% endif %}
+
+    <section class="card" id="data-sync-section">
+      <h2>Threat Intelligence Sync</h2>
+
+      <div class="split-sync-grid">
+        <div class="sync-panel">
+          <div>
+            <h3>Sync Configuration</h3>
+            <div class="field-group" style="margin-top: 10px;">
+              <label for="sync-mode-select">Mode</label>
+              <select id="sync-mode-select" name="sync_mode" class="form-control">
+                <option value="incremental" selected>incremental</option>
+                <option value="full">full</option>
+              </select>
             </div>
 
-            <div class="control-group">
-                <label for="inc-days-input">Lookback Days (Optional)</label>
-                <input
-                    id="inc-days-input"
-                    type="number"
-                    min="1"
-                    step="1"
-                    placeholder="Leave blank for last-sync state"
-                >
+            <div class="checkbox-group" role="group" aria-label="Sync sources" style="margin-top: 12px;">
+              <label class="checkbox-item">
+                <input type="checkbox" name="sync_source" value="nvd" checked />
+                <span>nvd</span>
+              </label>
+              <label class="checkbox-item">
+                <input type="checkbox" name="sync_source" value="mitre" checked />
+                <span>mitre</span>
+              </label>
             </div>
+          </div>
 
-            <div class="control-actions">
-                <button id="start-incremental-btn" class="btn-primary" type="button">
-                    Run Recent Sync
-                </button>
-            </div>
+          <div class="panel-actions">
+            <button type="button" id="run-sync-btn" class="btn btn-primary">Run Sync</button>
+          </div>
         </div>
+      </div>
 
-        <div class="sync-card">
-            <h3>2. Full Pull (Unfiltered Catalog Sync)</h3>
-            <p class="card-muted">
-                Runs a full pull across selected sources without using last-sync state. Full NVD pulls can take several minutes.
-            </p>
+      <div id="sync-output" class="output-box" style="display: none;"></div>
+    </section>
 
-            <div class="form-row">
-                <label class="checkbox-label">
-                    <input type="checkbox" id="full-sync-nvd" checked>
-                    <span>Full NVD CVE Pull</span>
-                </label>
-                <label class="checkbox-label">
-                    <input type="checkbox" id="full-sync-mitre" checked>
-                    <span>Sync MITRE ATT&amp;CK</span>
-                </label>
-            </div>
+    <section class="card" id="future-settings-section">
+      <div class="future-header">
+        <h2>Future Settings</h2>
+        <span class="badge-muted">Reserved</span>
+      </div>
+      <p class="muted">Reserved space for upcoming configuration options.</p>
 
-            <div class="control-actions">
-                <button id="start-full-btn" class="btn-warning" type="button">
-                    Run Full Pull
-                </button>
-            </div>
+      <div class="placeholder-grid">
+        <div class="placeholder-box">
+          <strong>Reserved Slot 1</strong>
+          <span class="muted">Planned configuration panel</span>
         </div>
-    </div>
-
-    <div id="sync-status-box" class="status-box">
-        <p id="sync-status-message">{{ sync_state.message }}</p>
-        <p id="sync-status-meta" class="card-muted">
-            CVE records processed: <strong id="sync-records-count">{{ sync_state.records_processed }}</strong>
-            {% if sync_state.started_at %}| Started: <span id="sync-started-at">{{ sync_state.started_at }}</span>{% endif %}
-            {% if sync_state.finished_at %}| Finished: <span id="sync-finished-at">{{ sync_state.finished_at }}</span>{% endif %}
-        </p>
-    </div>
-</section>
-
-<section class="settings-section future-section">
-    <div class="section-header">
-        <div>
-            <h2>Future Settings</h2>
-            <p class="section-desc">Reserved space for upcoming dashboard, query, and system configuration controls.</p>
+        <div class="placeholder-box">
+          <strong>Reserved Slot 2</strong>
+          <span class="muted">Planned configuration panel</span>
         </div>
-        <span class="status-badge status-idle">RESERVED</span>
-    </div>
-
-    <div class="placeholder-grid">
-        <div class="placeholder-item">
-            <h4>Graph &amp; Query Defaults</h4>
-            <p class="card-muted">Default time window, color palettes, and smoothing presets.</p>
+        <div class="placeholder-box">
+          <strong>Reserved Slot 3</strong>
+          <span class="muted">Planned configuration panel</span>
         </div>
-        <div class="placeholder-item">
-            <h4>Sync Schedule &amp; Rate Limits</h4>
-            <p class="card-muted">Automated sync intervals, overlap windows, and API key status.</p>
-        </div>
-        <div class="placeholder-item">
-            <h4>Interface &amp; Display</h4>
-            <p class="card-muted">Theme tokens, chart heights, and table/export options.</p>
-        </div>
-    </div>
-</section>
-{% endblock %}
+      </div>
+    </section>
+  </main>
 
-{% block body_scripts %}
-<script>
-document.addEventListener("DOMContentLoaded", () => {
-    const incBtn = document.getElementById("start-incremental-btn");
-    const fullBtn = document.getElementById("start-full-btn");
-    const incNvd = document.getElementById("inc-sync-nvd");
-    const incMitre = document.getElementById("inc-sync-mitre");
-    const incDays = document.getElementById("inc-days-input");
-    const fullNvd = document.getElementById("full-sync-nvd");
-    const fullMitre = document.getElementById("full-sync-mitre");
-
-    const badge = document.getElementById("sync-badge");
-    const statusMsg = document.getElementById("sync-status-message");
-    const statusMeta = document.getElementById("sync-status-meta");
-
+  <script>
+  (function () {
+    const outputEl = document.getElementById("sync-output");
+    const runBtn = document.getElementById("run-sync-btn");
+    const modeSelect = document.getElementById("sync-mode-select");
     let pollTimer = null;
 
-    const setButtonsDisabled = (disabled) => {
-        if (incBtn) incBtn.disabled = disabled;
-        if (fullBtn) fullBtn.disabled = disabled;
-    };
+    function formatTimestamp(isoValue) {
+      if (!isoValue) return new Date().toLocaleTimeString();
+      const dt = new Date(isoValue);
+      return Number.isNaN(dt.getTime()) ? new Date().toLocaleTimeString() : dt.toLocaleTimeString();
+    }
 
-    const updateUI = (state) => {
-        if (!state) return;
-        const st = state.status || "idle";
-        if (badge) {
-            badge.textContent = st.toUpperCase();
-            badge.className = `status-badge status-${st}`;
-        }
-        if (statusMsg) {
-            statusMsg.textContent = state.message || "";
-        }
-        if (statusMeta) {
-            const parts = [`CVE records processed: <strong>${state.records_processed ?? 0}</strong>`];
-            if (state.started_at) parts.push(`Started: <span>${state.started_at}</span>`);
-            if (state.finished_at) parts.push(`Finished: <span>${state.finished_at}</span>`);
-            statusMeta.innerHTML = parts.join(" | ");
+    function renderSyncStatus({ startedAt, types, completedAt = null, failed = false }) {
+      if (!outputEl) return;
+      outputEl.style.display = "block";
+      const typeStr = Array.isArray(types) ? types.join(", ") : String(types || "");
+      const baseText = `Started: ${startedAt} | types=(${typeStr})`;
+      if (failed) {
+        outputEl.textContent = `${baseText} | Failed: ${completedAt || formatTimestamp()}`;
+      } else if (completedAt) {
+        outputEl.textContent = `${baseText} | Completed: ${completedAt}`;
+      } else {
+        outputEl.textContent = baseText;
+      }
+    }
+
+    function getSelectedTypes() {
+      const checked = Array.from(document.querySelectorAll('input[name="sync_source"]:checked'))
+        .map((el) => el.value.trim().toLowerCase())
+        .filter(Boolean);
+      return checked.length > 0 ? checked : ["nvd", "mitre"];
+    }
+
+    async function startNexusSync(mode = "incremental", types = ["nvd", "mitre"]) {
+      const startedAt = formatTimestamp();
+      renderSyncStatus({ startedAt, types });
+
+      try {
+        const response = await fetch("/api/sync", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, sources: types }),
+        });
+        const payload = await response.json();
+        if (!response.ok || !payload.ok) {
+          renderSyncStatus({ startedAt, types, completedAt: formatTimestamp(), failed: true });
+          return;
         }
 
-        const isRunning = Boolean(state.running);
-        setButtonsDisabled(isRunning);
+        if (pollTimer) {
+          clearInterval(pollTimer);
+        }
 
-        if (isRunning && !pollTimer) {
-            pollTimer = setInterval(pollStatus, 2000);
-        } else if (!isRunning && pollTimer) {
+        pollTimer = setInterval(async () => {
+          try {
+            const statusRes = await fetch("/api/sync/status", { credentials: "same-origin" });
+            if (!statusRes.ok) return;
+            const statusBody = await statusRes.json();
+            if (!statusBody.ok || statusBody.running) return;
+
             clearInterval(pollTimer);
             pollTimer = null;
-        }
-    };
 
-    const pollStatus = async () => {
-        try {
-            const res = await fetch("/api/sync/status");
-            const data = await res.json();
-            updateUI(data);
-        } catch (_) {
-        }
-    };
-
-    const triggerSync = async (payload) => {
-        setButtonsDisabled(true);
-        try {
-            const res = await fetch("/api/sync", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
+            const latestRow = statusBody.latest || {};
+            const isFailed = latestRow.status === "failed";
+            const finishTs = latestRow.completed_at || latestRow.updated_at || null;
+            renderSyncStatus({
+              startedAt,
+              types,
+              completedAt: formatTimestamp(finishTs),
+              failed: isFailed,
             });
-            const data = await res.json();
-            if (!res.ok) {
-                throw new Error(data.error || `HTTP ${res.status}`);
-            }
-            updateUI(data.state);
-        } catch (err) {
-            setButtonsDisabled(false);
-            if (statusMsg) {
-                statusMsg.textContent = `Unable to start sync: ${err.message}`;
-            }
-        }
-    };
-
-    if (incBtn) {
-        incBtn.addEventListener("click", () => {
-            const rawDays = incDays ? incDays.value.trim() : "";
-            const payload = {
-                mode: "lastmod",
-                sync_nvd: Boolean(incNvd && incNvd.checked),
-                sync_mitre: Boolean(incMitre && incMitre.checked),
-                days: rawDays !== "" ? Number(rawDays) : null,
-            };
-            triggerSync(payload);
-        });
+          } catch (_) {
+            // Retry on next polling tick
+          }
+        }, 1500);
+      } catch (_) {
+        renderSyncStatus({ startedAt, types, completedAt: formatTimestamp(), failed: true });
+      }
     }
 
-    if (fullBtn) {
-        fullBtn.addEventListener("click", () => {
-            const payload = {
-                mode: "full",
-                sync_nvd: Boolean(fullNvd && fullNvd.checked),
-                sync_mitre: Boolean(fullMitre && fullMitre.checked),
-                days: null,
-            };
-            triggerSync(payload);
-        });
+    if (runBtn) {
+      runBtn.addEventListener("click", () => {
+        const mode = modeSelect ? modeSelect.value : "incremental";
+        const types = getSelectedTypes();
+        startNexusSync(mode, types);
+      });
     }
 
-    if (badge && badge.textContent.trim().toUpperCase() === "RUNNING") {
-        setButtonsDisabled(true);
-        pollTimer = setInterval(pollStatus, 2000);
-    }
-});
-</script>
-{% endblock %}
+    window.startNexusSync = startNexusSync;
+    window.triggerNexusSync = startNexusSync;
+  })();
+  </script>
+</body>
+</html>
