@@ -14,7 +14,7 @@ class Upsert:
         self.db_pool = db_pool
 
     @contextmanager
-    def _get_cursor(self, commit: bool = False) -> Generator[Any]:
+    def _get_cursor(self, commit: bool = False) -> Generator[Any, None, None]:
         conn = None
         cursor = None
         try:
