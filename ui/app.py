@@ -1,8 +1,12 @@
+import hmac
+import os
+import ipaddress
 import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
+from urllib.parse import urlparse
 import yaml
 from flask import Flask, jsonify, render_template, request
 
@@ -24,12 +28,10 @@ VALID_GRAPH_TYPES = ("bar", "line", "area", "scatter", "histogram")
 DEFAULT_UI_HOST = "127.0.0.1"
 DEFAULT_UI_PORT = 5000
 DEFAULT_UI_DEBUG = False
+DEFAULT_ALLOWED_HOSTS: Tuple[str, ...] = ("localhost", "127.0.0.1", "::1")
 
-app = Flask(
-    __name__,
-    template_folder=str(UI_DIR / "templates"),
-    static_folder=str(UI_DIR / "static"),
-)
+_allowed_hosts: Set[str] = set(DEFAULT_ALLOWED_HOSTS)
+_allowed_hosts_lock = threading.Lock()
 
 _sync_lock = threading.Lock()
 _sync_state: Dict[str, Any] = {
@@ -46,6 +48,15 @@ _sync_state: Dict[str, Any] = {
 }
 
 
+def _sanitize_log_value(raw_val: Any, max_len: int = 160) -> str:
+    text = str(raw_val) if raw_val is not None else ""
+    cleaned = "".join(ch if (ch.isprintable() and ch not in "\r\n") else " " for ch in text)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
 def _parse_bool(raw_val: Any, default: bool = False) -> bool:
     if isinstance(raw_val, bool):
         return raw_val
@@ -58,6 +69,150 @@ def _parse_bool(raw_val: Any, default: bool = False) -> bool:
         if normalized in ("0", "false", "no", "off", ""):
             return False
     return default
+
+
+def _normalize_host_token(raw_host: Any) -> Optional[str]:
+    if not isinstance(raw_host, str):
+        return None
+    token = raw_host.strip().lower()
+    if not token:
+        return None
+    if token.startswith("[") and "]" in token:
+        token = token[1 : token.index("]")]
+    elif ":" in token and token.count(":") == 1:
+        token = token.split(":", 1)[0]
+    return token.strip(".") or None
+
+
+def _configure_allowed_hosts(bind_host: str, raw_allowed_hosts: Any = None) -> None:
+    hosts: Set[str] = set(DEFAULT_ALLOWED_HOSTS)
+    normalized_bind = _normalize_host_token(bind_host)
+    if normalized_bind and normalized_bind not in ("0.0.0.0", "::"):
+        hosts.add(normalized_bind)
+
+    if isinstance(raw_allowed_hosts, (list, tuple, set)):
+        for entry in raw_allowed_hosts:
+            norm = _normalize_host_token(entry)
+            if norm:
+                hosts.add(norm)
+    elif isinstance(raw_allowed_hosts, str):
+        for part in raw_allowed_hosts.split(","):
+            norm = _normalize_host_token(part)
+            if norm:
+                hosts.add(norm)
+
+    with _allowed_hosts_lock:
+        _allowed_hosts.clear()
+        _allowed_hosts.update(hosts)
+
+
+def _get_allowed_hosts() -> Set[str]:
+    with _allowed_hosts_lock:
+        return set(_allowed_hosts)
+
+
+def _is_host_allowed(request_host_header: Optional[str]) -> bool:
+    allowed = _get_allowed_hosts()
+    if not allowed:
+        return False
+    req_host = _normalize_host_token(request_host_header)
+    if not req_host:
+        return False
+    if req_host in allowed:
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(req_host)
+        for candidate in allowed:
+            try:
+                if ipaddress.ip_address(candidate) == ip_obj:
+                    return True
+            except ValueError:
+                continue
+    except ValueError:
+        pass
+    return False
+
+
+def _is_origin_allowed(origin_header: Optional[str]) -> bool:
+    if not origin_header:
+        return True
+    parsed = urlparse(origin_header.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    return _is_host_allowed(parsed.hostname)
+
+
+_configure_allowed_hosts(DEFAULT_UI_HOST)
+
+_sync_auth_token: Optional[str] = None
+_sync_auth_lock = threading.Lock()
+
+
+def _configure_sync_auth(raw_token: Any = None) -> None:
+    token: Optional[str] = None
+    if isinstance(raw_token, str) and raw_token.strip():
+        token = raw_token.strip()
+    elif isinstance(raw_token, (int, float)) and not isinstance(raw_token, bool):
+        token = str(raw_token).strip() or None
+
+    if not token:
+        env_token = os.environ.get("NEXUSV_SYNC_TOKEN", "").strip()
+        if env_token:
+            token = env_token
+
+    with _sync_auth_lock:
+        _sync_auth_token = token
+
+
+def _extract_request_token() -> Optional[str]:
+    header_token = request.headers.get("X-NexusV-Sync-Token")
+    if isinstance(header_token, str) and header_token.strip():
+        return header_token.strip()
+
+    auth_header = request.headers.get("Authorization")
+    if isinstance(auth_header, str) and auth_header.strip():
+        parts = auth_header.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+
+    return None
+
+
+def _authorize_sync_request() -> Tuple[bool, int, str]:
+    with _sync_auth_lock:
+        expected = _sync_auth_token
+
+    if not expected:
+        return False, 503, "Sync authentication token is not configured."
+
+    provided = _extract_request_token()
+    if not provided:
+        return False, 401, "Authentication required for sync endpoint."
+
+    if not hmac.compare_digest(provided, expected):
+        return False, 403, "Invalid sync authentication credentials."
+
+    return True, 200, ""
+
+
+_configure_sync_auth()
+
+app = Flask(
+    __name__,
+    template_folder=str(UI_DIR / "templates"),
+    static_folder=str(UI_DIR / "static"),
+)
+
+
+@app.before_request  # type: ignore[misc]
+def _enforce_host_and_origin():
+    if not _is_host_allowed(request.headers.get("Host") or request.host):
+        return jsonify({"error": "Invalid Host header."}), 400
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("Origin")
+        if origin and not _is_origin_allowed(origin):
+            return jsonify({"error": "Cross-origin request rejected."}), 403
+    return None
 
 
 def _resolve_cert_path(raw_path: Any, root: Path) -> Optional[Path]:
@@ -83,6 +238,8 @@ def get_ui_config(
     port = DEFAULT_UI_PORT
     debug = DEFAULT_UI_DEBUG
     ssl_context: Optional[Tuple[str, str]] = None
+    raw_allowed_hosts: Any = None
+    raw_sync_token: Any = None
 
     if target_path.exists():
         try:
@@ -101,25 +258,30 @@ def get_ui_config(
                         port = parsed_port
 
                 debug = _parse_bool(ui_cfg.get("debug"), default=DEFAULT_UI_DEBUG)
+                raw_allowed_hosts = ui_cfg.get("allowed_hosts")
+                raw_sync_token = ui_cfg.get("sync_api_token")
 
                 cert_path = _resolve_cert_path(ui_cfg.get("ssl_cert"), root)
                 key_path = _resolve_cert_path(ui_cfg.get("ssl_key"), root)
 
                 if cert_path or key_path:
                     if not cert_path or not key_path:
-                        logger.log_warning(
-                            "Incomplete TLS configuration in ui.conf: both ssl_cert and ssl_key are required. Falling back to HTTP."
+                        raise ValueError(
+                            "Incomplete TLS configuration in ui.conf: both ssl_cert and ssl_key are required when TLS is configured."
                         )
-                    elif not cert_path.exists() or not key_path.exists():
-                        logger.log_warning(
-                            f"TLS cert or key file not found (cert={cert_path}, key={key_path}). Falling back to HTTP."
+                    if not cert_path.exists() or not key_path.exists():
+                        raise ValueError(
+                            f"TLS cert or key file not found (cert={cert_path}, key={key_path}). Cannot start without TLS."
                         )
-                    else:
-                        ssl_context = (str(cert_path), str(key_path))
+                    ssl_context = (str(cert_path), str(key_path))
+        except ValueError:
+            raise
         except Exception as e:
-            logger.log_warning(f"Failed to load UI config from {target_path}: {e}")
-            debug = DEFAULT_UI_DEBUG
+            logger.log_error(f"Failed to load UI config from {target_path}: {e}")
+            raise ValueError(f"Invalid UI configuration in {target_path}.") from e
 
+    _configure_allowed_hosts(host, raw_allowed_hosts=raw_allowed_hosts)
+    _configure_sync_auth(raw_sync_token)
     return host, port, ssl_context, debug
 
 
@@ -241,13 +403,31 @@ def api_graph():
         )
         return jsonify({"fig": fig_json})
     except Exception as e:
-        logger.log_error(f"Graph API error for query_type='{query_type}': {e}")
+        safe_query = _sanitize_log_value(query_type)
+        safe_window = _sanitize_log_value(window_type)
+        safe_err = _sanitize_log_value(e)
+        logger.log_error(
+            f"Graph API error for query_type={safe_query!r} window={safe_window!r}: {safe_err}"
+        )
         return jsonify({"error": "Failed to generate chart."}), 500
 
 
 @app.route("/api/sync", methods=["POST"])
 def api_sync():
-    data = request.get_json(silent=True) or {}
+    authorized, status_code, auth_error = _authorize_sync_request()
+    if not authorized:
+        return jsonify({"error": auth_error}), status_code
+
+    if not request.is_json:
+        return jsonify({"error": "Content-Type must be application/json."}), 415
+
+    origin = request.headers.get("Origin")
+    if origin and not _is_origin_allowed(origin):
+        return jsonify({"error": "Cross-origin request rejected."}), 403
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a valid JSON object."}), 400
     sync_nvd = bool(data.get("sync_nvd", True))
     sync_mitre = bool(data.get("sync_mitre", False))
     mode = str(data.get("mode", "lastmod")).strip().lower()

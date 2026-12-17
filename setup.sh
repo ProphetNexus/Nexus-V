@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 PROJECT_ROOT="$(dirname "$SCRIPT_PATH")"
@@ -15,6 +16,17 @@ cleanup() {
     [ -n "${TMP_SQL:-}" ] && [ -f "$TMP_SQL" ] && rm -f "$TMP_SQL"
 }
 trap cleanup EXIT
+
+write_private_file() {
+    local target_path="$1"
+    local content="$2"
+    local tmp_file
+    tmp_file="$(mktemp "${target_path}.XXXXXX")"
+    chmod 600 "$tmp_file"
+    printf '%s' "$content" > "$tmp_file"
+    mv -f "$tmp_file" "$target_path"
+    chmod 600 "$target_path"
+}
 
 if [ ! -f "$PROJECT_ROOT/main.py" ] || [ ! -d "$CONFIG_DIR" ]; then
     echo "[!] Error: Could not locate main.py or configs/ relative to $PROJECT_ROOT."
@@ -56,19 +68,25 @@ read -rp "Enter NVD API Key (leave blank for NONE): " NVD_KEY
 NVD_KEY=${NVD_KEY:-NONE}
 echo ""
 
-cat > "$CONFIG_DIR/db.env" <<EOF
+chmod 700 "$CONFIG_DIR"
+
+db_env_content=$(cat <<EOF
 DB_HOST="$DB_HOST"
 DB_PORT="$DB_PORT"
 DB_NAME="$DB_NAME"
 DB_USER="$DB_USER"
 DB_PASSWORD="$DB_PASS"
 EOF
-chmod 600 "$CONFIG_DIR/db.env"
+)
+write_private_file "$CONFIG_DIR/db.env" "${db_env_content}
+"
 
-cat > "$CONFIG_DIR/ak.env" <<EOF
+ak_env_content=$(cat <<EOF
 NVD_API_KEY="$NVD_KEY"
 EOF
-chmod 600 "$CONFIG_DIR/ak.env"
+)
+write_private_file "$CONFIG_DIR/ak.env" "${ak_env_content}
+"
 
 echo "[+] Saved credentials to $CONFIG_DIR/db.env and $CONFIG_DIR/ak.env."
 
@@ -76,20 +94,27 @@ for example_file in "$CONFIG_DIR"/*.example; do
     [ -e "$example_file" ] || continue
     target_file="${example_file%.example}"
     if [ ! -f "$target_file" ]; then
-        cp "$example_file" "$target_file"
+        install -m 640 "$example_file" "$target_file"
         echo "[+] Created $(basename "$target_file") from template."
     fi
 done
 
 if [ ! -f "$CONFIG_DIR/ui.conf" ]; then
-    cat > "$CONFIG_DIR/ui.conf" <<EOF
+    ui_conf_content=$(cat <<EOF
 ui:
   host: "127.0.0.1"
   port: 5000
   debug: false
+  allowed_hosts:
+    - "127.0.0.1"
+    - "localhost"
+    - "::1"
   ssl_cert: ""
   ssl_key: ""
 EOF
+)
+    write_private_file "$CONFIG_DIR/ui.conf" "${ui_conf_content}
+"
     echo "[+] Created ui.conf with defaults."
 fi
 
@@ -118,8 +143,9 @@ if [ -f "$SQL_TEMPLATE" ]; then
     if command -v mysql >/dev/null 2>&1; then
         echo "[*] Running schema template for database '$DB_NAME'..."
         TMP_CNF="$(mktemp)"
+        chmod 600 "$TMP_CNF"
         TMP_SQL="$(mktemp)"
-        chmod 600 "$TMP_CNF" "$TMP_SQL"
+        chmod 600 "$TMP_SQL"
 
         cat > "$TMP_CNF" <<EOF
 [client]
@@ -144,3 +170,6 @@ else
 fi
 
 echo "=== Setup Complete! Run 'source .venv/bin/activate && python main.py' to start. ==="
+```[cite: 22]
+
+Drop in the next security issue whenever you're ready.

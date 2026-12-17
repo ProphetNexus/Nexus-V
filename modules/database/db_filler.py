@@ -1,6 +1,6 @@
 import time
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 import MySQLdb
 
 
@@ -75,7 +75,7 @@ class Upsert:
             if conn:
                 conn.close()
 
-    def _execute_batched(self, cursor, sql: str, dataset_list: List[List[tuple]], label: str):
+    def _execute_batched(self, cursor, sql: str, dataset_list: List[List[Any]], label: str):
         for chunk_data in dataset_list:
             stack = [chunk_data]
             while stack:
@@ -98,6 +98,170 @@ class Upsert:
                     mid = len(current) // 2
                     stack.append(current[mid:])
                     stack.append(current[:mid])
+
+    def _sync_cve_child_rows(
+        self,
+        cursor,
+        cve_ids: List[str],
+        products: List[tuple],
+        metrics: List[tuple],
+        vendor_comments: List[tuple],
+    ) -> None:
+        unique_cve_ids = sorted({str(cve_id).strip() for cve_id in cve_ids if cve_id and str(cve_id).strip()})
+        if not unique_cve_ids:
+            return
+
+        id_chunk_size = 500
+        for i in range(0, len(unique_cve_ids), id_chunk_size):
+            id_chunk = unique_cve_ids[i : i + id_chunk_size]
+            placeholders = ", ".join(["%s"] * len(id_chunk))
+            self._execute_batched(
+                cursor,
+                f"DELETE FROM `cve_affected_products` WHERE `cve_id` IN ({placeholders})",
+                [id_chunk],
+                "ProductsCleanup",
+            )
+            self._execute_batched(
+                cursor,
+                f"DELETE FROM `cve_metrics` WHERE `cve_id` IN ({placeholders})",
+                [id_chunk],
+                "MetricsCleanup",
+            )
+            self._execute_batched(
+                cursor,
+                f"DELETE FROM `cve_vendor_comments` WHERE `cve_id` IN ({placeholders})",
+                [id_chunk],
+                "VendorCommentsCleanup",
+            )
+
+        cve_set: Set[str] = set(unique_cve_ids)
+
+        cleaned_products: List[tuple] = []
+        seen_products: Set[tuple] = set()
+        for row in products:
+            if not row or len(row) < 9:
+                continue
+            cve_id = str(row[0]).strip() if row[0] is not None else ""
+            if cve_id not in cve_set:
+                continue
+            cpe_str = str(row[1]).strip() if row[1] is not None else ""
+            match_id = str(row[3]).strip() if row[3] is not None else ""
+            normalized = (
+                cve_id,
+                cpe_str,
+                row[2],
+                match_id,
+                row[4],
+                row[5],
+                row[6],
+                row[7],
+                row[8],
+            )
+            dedup_key = (
+                cve_id,
+                cpe_str,
+                match_id,
+                bool(row[2]),
+                row[5],
+                row[6],
+                row[7],
+                row[8],
+            )
+            if dedup_key not in seen_products:
+                seen_products.add(dedup_key)
+                cleaned_products.append(normalized)
+
+        cleaned_metrics: List[tuple] = []
+        seen_metrics: Set[Tuple[Any, ...]] = set()
+        for row in metrics:
+            if not row or len(row) < 15:
+                continue
+            cve_id = str(row[0]).strip() if row[0] is not None else ""
+            if cve_id not in cve_set:
+                continue
+            metric_type = str(row[1]).strip() if row[1] is not None else ""
+            source = str(row[2]).strip() if row[2] is not None else ""
+            role = str(row[3]).strip() if row[3] is not None else ""
+            dedup_key = (cve_id, metric_type, source, role, bool(row[4]), row[5])
+            if dedup_key not in seen_metrics:
+                seen_metrics.add(dedup_key)
+                cleaned_metrics.append(
+                    (
+                        cve_id,
+                        metric_type,
+                        source,
+                        role,
+                        row[4],
+                        row[5],
+                        row[6],
+                        row[7],
+                        row[8],
+                        row[9],
+                        row[10],
+                        row[11],
+                        row[12],
+                        row[13],
+                        row[14],
+                    )
+                )
+
+        cleaned_vc: List[tuple] = []
+        seen_vc: Set[tuple] = set()
+        for row in vendor_comments:
+            if not row or len(row) < 4:
+                continue
+            cve_id = str(row[0]).strip() if row[0] is not None else ""
+            if cve_id not in cve_set:
+                continue
+            normalized = (cve_id, row[1], row[2], row[3])
+            if normalized not in seen_vc:
+                seen_vc.add(normalized)
+                cleaned_vc.append(normalized)
+
+        cpe_sql = """
+            INSERT INTO `cve_affected_products` (
+                `cve_id`, `cpe_string`, `vulnerable`, `match_criteria_id`, `config_operator`,
+                `version_start_including`, `version_start_excluding`,
+                `version_end_excluding`, `version_end_including`
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                `vulnerable` = VALUES(`vulnerable`),
+                `config_operator` = VALUES(`config_operator`),
+                `version_start_including` = VALUES(`version_start_including`),
+                `version_start_excluding` = VALUES(`version_start_excluding`),
+                `version_end_excluding` = VALUES(`version_end_excluding`),
+                `version_end_including` = VALUES(`version_end_including`)
+        """
+
+        metrics_sql = """
+            INSERT INTO `cve_metrics` (
+                `cve_id`, `metric_type`, `source`, `metric_role_or_type`, `is_primary`,
+                `cvss_version`, `access_vector`, `base_score`, `severity`, `vector_string`,
+                `exploitability_score`, `impact_score`,
+                `ssvc_exploitation`, `ssvc_automatable`, `ssvc_technical_impact`
+            ) VALUES (
+                %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s, %s,
+                %s, %s, %s
+            )
+        """
+
+        vendor_comments_sql = """
+            INSERT INTO `cve_vendor_comments` (
+                `cve_id`, `organization`, `comment`, `last_modified`
+            ) VALUES (%s, %s, %s, %s)
+        """
+
+        if cleaned_products:
+            chunked_products = [cleaned_products[i : i + 2000] for i in range(0, len(cleaned_products), 2000)]
+            self._execute_batched(cursor, cpe_sql, chunked_products, "Products")
+        if cleaned_metrics:
+            chunked_metrics = [cleaned_metrics[i : i + 2000] for i in range(0, len(cleaned_metrics), 2000)]
+            self._execute_batched(cursor, metrics_sql, chunked_metrics, "Metrics")
+        if cleaned_vc:
+            chunked_vc = [cleaned_vc[i : i + 2000] for i in range(0, len(cleaned_vc), 2000)]
+            self._execute_batched(cursor, vendor_comments_sql, chunked_vc, "VendorComments")
 
     def process_and_save(self, batch_data: Dict[str, List[tuple]]):
         if not batch_data or not batch_data.get("main"):
@@ -136,68 +300,31 @@ class Upsert:
                     `vendor_comments_json` = VALUES(`vendor_comments_json`)
             """
 
-            cpe_sql = """
-                INSERT IGNORE INTO `cve_affected_products` (
-                    `cve_id`, `cpe_string`, `vulnerable`, `match_criteria_id`, `config_operator`,
-                    `version_start_including`, `version_start_excluding`,
-                    `version_end_excluding`, `version_end_including`
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """
-
-            metrics_sql = """
-                INSERT INTO `cve_metrics` (
-                    `cve_id`, `metric_type`, `source`, `metric_role_or_type`, `is_primary`,
-                    `cvss_version`, `access_vector`, `base_score`, `severity`, `vector_string`,
-                    `exploitability_score`, `impact_score`,
-                    `ssvc_exploitation`, `ssvc_automatable`, `ssvc_technical_impact`
-                ) VALUES (
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s,
-                    %s, %s,
-                    %s, %s, %s
-                )
-                ON DUPLICATE KEY UPDATE
-                    `is_primary` = VALUES(`is_primary`),
-                    `cvss_version` = VALUES(`cvss_version`),
-                    `access_vector` = VALUES(`access_vector`),
-                    `base_score` = VALUES(`base_score`),
-                    `severity` = VALUES(`severity`),
-                    `vector_string` = VALUES(`vector_string`),
-                    `exploitability_score` = VALUES(`exploitability_score`),
-                    `impact_score` = VALUES(`impact_score`),
-                    `ssvc_exploitation` = VALUES(`ssvc_exploitation`),
-                    `ssvc_automatable` = VALUES(`ssvc_automatable`),
-                    `ssvc_technical_impact` = VALUES(`ssvc_technical_impact`)
-            """
-
-            vendor_comments_sql = """
-                INSERT IGNORE INTO `cve_vendor_comments` (
-                    `cve_id`, `organization`, `comment`, `last_modified`
-                ) VALUES (%s, %s, %s, %s)
-            """
-
             cves = batch_data.get("main", [])
             products = batch_data.get("products", [])
             metrics = batch_data.get("metrics", [])
             vendor_comments = batch_data.get("vendor_comments", [])
 
+            synced_cve_ids = [
+                str(row[0]).strip()
+                for row in cves
+                if row and len(row) >= 1 and row[0] is not None and str(row[0]).strip()
+            ]
+
             chunked_cves = [cves[i : i + 2000] for i in range(0, len(cves), 2000)] if cves else []
-            chunked_products = [products[i : i + 2000] for i in range(0, len(products), 2000)] if products else []
-            chunked_metrics = [metrics[i : i + 2000] for i in range(0, len(metrics), 2000)] if metrics else []
-            chunked_vc = [vendor_comments[i : i + 2000] for i in range(0, len(vendor_comments), 2000)] if vendor_comments else []
 
             if chunked_cves:
                 label = "CVEs"
                 self._execute_batched(cursor, cve_sql, chunked_cves, label)
-            if chunked_products:
-                label = "Products"
-                self._execute_batched(cursor, cpe_sql, chunked_products, label)
-            if chunked_metrics:
-                label = "Metrics"
-                self._execute_batched(cursor, metrics_sql, chunked_metrics, label)
-            if chunked_vc:
-                label = "VendorComments"
-                self._execute_batched(cursor, vendor_comments_sql, chunked_vc, label)
+
+            label = "ChildSync"
+            self._sync_cve_child_rows(
+                cursor=cursor,
+                cve_ids=synced_cve_ids,
+                products=products,
+                metrics=metrics,
+                vendor_comments=vendor_comments,
+            )
 
             conn.commit()
         except Exception as e:
@@ -209,6 +336,42 @@ class Upsert:
                 cursor.close()
             if conn:
                 conn.close()
+
+    def _sync_mitre_mappings(self, cursor, mappings: List[tuple]) -> None:
+        cleaned_map: List[tuple] = []
+        seen_map: Set[Tuple[str, str]] = set()
+        tech_ids: Set[str] = set()
+
+        for row in mappings:
+            if not row or len(row) < 2:
+                continue
+            tech_id = str(row[0]).strip() if row[0] is not None else ""
+            tactic_id = str(row[1]).strip() if row[1] is not None else ""
+            if tech_id and tactic_id:
+                tech_ids.add(tech_id)
+                pair = (tech_id, tactic_id)
+                if pair not in seen_map:
+                    seen_map.add(pair)
+                    cleaned_map.append(pair)
+
+        if tech_ids:
+            sorted_tech_ids = sorted(tech_ids)
+            for i in range(0, len(sorted_tech_ids), 500):
+                chunk = sorted_tech_ids[i : i + 500]
+                placeholders = ", ".join(["%s"] * len(chunk))
+                self._execute_batched(
+                    cursor,
+                    f"DELETE FROM `technique_tactics` WHERE `technique_id` IN ({placeholders})",
+                    [chunk],
+                    "MappingsCleanup",
+                )
+
+        if cleaned_map:
+            map_sql = (
+                "INSERT INTO `technique_tactics` (`technique_id`, `tactic_id`) VALUES (%s, %s)"
+            )
+            chunked_map = [cleaned_map[i : i + 2000] for i in range(0, len(cleaned_map), 2000)]
+            self._execute_batched(cursor, map_sql, chunked_map, "Mappings")
 
     def save_mitre_framework(self, data: Dict[str, List[tuple]]):
         if not data or not data.get("tactics"):
@@ -243,17 +406,6 @@ class Upsert:
                 cleaned.append((tech_id, name, desc, url, parent_id))
             return cleaned
 
-        def _clean_map_rows(rows: Optional[List[tuple]]) -> List[tuple]:
-            cleaned: List[tuple] = []
-            for row in rows or []:
-                if not row or len(row) < 2:
-                    continue
-                tech_id = str(row[0]).strip() if row[0] is not None else ""
-                tactic_id = str(row[1]).strip() if row[1] is not None else ""
-                if tech_id and tactic_id:
-                    cleaned.append((tech_id, tactic_id))
-            return cleaned
-
         conn = None
         cursor = None
         stage = "Initialization"
@@ -271,20 +423,23 @@ class Upsert:
                 VALUES (%s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE `name`=VALUES(`name`), `description`=VALUES(`description`), `url`=VALUES(`url`), `parent_technique_id`=VALUES(`parent_technique_id`)
             """
-            map_sql = (
-                "INSERT IGNORE INTO `technique_tactics` (`technique_id`, `tactic_id`) VALUES (%s, %s)"
-            )
 
-            tasks = [
-                (tactic_sql, [_clean_tactic_rows(data.get("tactics"))], "Tactics"),
-                (tech_sql, [_clean_tech_rows(data.get("techniques"))], "Techniques"),
-                (tech_sql, [_clean_tech_rows(data.get("sub_techniques"))], "Sub-Techniques"),
-                (map_sql, [_clean_map_rows(data.get("mappings"))], "Mappings"),
-            ]
+            cleaned_tactics = _clean_tactic_rows(data.get("tactics"))
+            cleaned_techs = _clean_tech_rows(data.get("techniques"))
+            cleaned_subtechs = _clean_tech_rows(data.get("sub_techniques"))
 
-            for sql, dataset_list, label in tasks:
-                stage = label
-                self._execute_batched(cursor, sql, dataset_list, label)
+            if cleaned_tactics:
+                stage = "Tactics"
+                self._execute_batched(cursor, tactic_sql, [cleaned_tactics], stage)
+            if cleaned_techs:
+                stage = "Techniques"
+                self._execute_batched(cursor, tech_sql, [cleaned_techs], stage)
+            if cleaned_subtechs:
+                stage = "Sub-Techniques"
+                self._execute_batched(cursor, tech_sql, [cleaned_subtechs], stage)
+
+            stage = "Mappings"
+            self._sync_mitre_mappings(cursor, data.get("mappings") or [])
 
             conn.commit()
         except Exception as e:
