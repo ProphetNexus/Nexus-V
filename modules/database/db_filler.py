@@ -75,6 +75,21 @@ class Upsert:
             if conn:
                 conn.close()
 
+    def _execute_single_query(self, cursor, sql: str, params: Tuple[Any, ...], label: str):
+        while True:
+            try:
+                cursor.execute(sql, params)
+                return
+            except MySQLdb.Error as err:
+                errno = err.args[0] if err.args else None
+                msg = err.args[1] if len(err.args) > 1 else str(err)
+                if errno in (1213, 1205):
+                    time.sleep(0.3)
+                    continue
+                raise ValueError(f"Database rejected record in {label}: {msg}") from err
+            except TypeError as err:
+                raise ValueError(f"Database rejected record in {label}: {err}") from err
+
     def _execute_batched(self, cursor, sql: str, dataset_list: List[List[Any]], label: str):
         for chunk_data in dataset_list:
             stack = [chunk_data]
@@ -113,24 +128,26 @@ class Upsert:
 
         id_chunk_size = 500
         for i in range(0, len(unique_cve_ids), id_chunk_size):
-            id_chunk = unique_cve_ids[i : i + id_chunk_size]
+            id_chunk = tuple(unique_cve_ids[i : i + id_chunk_size])
+            if not id_chunk:
+                continue
             placeholders = ", ".join(["%s"] * len(id_chunk))
-            self._execute_batched(
+            self._execute_single_query(
                 cursor,
                 f"DELETE FROM `cve_affected_products` WHERE `cve_id` IN ({placeholders})",
-                [id_chunk],
+                id_chunk,
                 "ProductsCleanup",
             )
-            self._execute_batched(
+            self._execute_single_query(
                 cursor,
                 f"DELETE FROM `cve_metrics` WHERE `cve_id` IN ({placeholders})",
-                [id_chunk],
+                id_chunk,
                 "MetricsCleanup",
             )
-            self._execute_batched(
+            self._execute_single_query(
                 cursor,
                 f"DELETE FROM `cve_vendor_comments` WHERE `cve_id` IN ({placeholders})",
-                [id_chunk],
+                id_chunk,
                 "VendorCommentsCleanup",
             )
 
@@ -357,12 +374,14 @@ class Upsert:
         if tech_ids:
             sorted_tech_ids = sorted(tech_ids)
             for i in range(0, len(sorted_tech_ids), 500):
-                chunk = sorted_tech_ids[i : i + 500]
+                chunk = tuple(sorted_tech_ids[i : i + 500])
+                if not chunk:
+                    continue
                 placeholders = ", ".join(["%s"] * len(chunk))
-                self._execute_batched(
+                self._execute_single_query(
                     cursor,
                     f"DELETE FROM `technique_tactics` WHERE `technique_id` IN ({placeholders})",
-                    [chunk],
+                    chunk,
                     "MappingsCleanup",
                 )
 
