@@ -1,7 +1,8 @@
 import hashlib
 import secrets
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 import MySQLdb
 from werkzeug.security import check_password_hash, generate_password_hash
 from modules.database.user_db_pool import UserDatabasePool
@@ -26,12 +27,28 @@ class AuthManager:
         self.logger = log_manager()
         self.token_ttl_hours = max(1, int(token_ttl_hours))
 
-    def ensure_tables(self) -> None:
+    @contextmanager
+    def _get_cursor(self, commit: bool = False) -> Iterator[Any]:
         conn = None
         cursor = None
         try:
             conn = self.db_pool.get_connection()
             cursor = conn.cursor()
+            yield cursor
+            if commit:
+                conn.commit()
+        except Exception:
+            if commit and conn:
+                conn.rollback()
+            raise
+        finally:
+            if cursor:
+                cursor.close()
+            if conn:
+                conn.close()
+
+    def ensure_tables(self) -> None:
+        with self._get_cursor(commit=True) as cursor:
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS `users` (
@@ -62,40 +79,18 @@ class AuthManager:
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
-            conn.commit()
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
 
     def has_any_admin_user(self) -> bool:
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
+        with self._get_cursor() as cursor:
             cursor.execute(
-                """
-                SELECT 1
-                FROM `users`
-                WHERE `role` = 'admin' AND `is_active` = 1
-                LIMIT 1
-                """
+                "SELECT 1 FROM `users` WHERE `role` = 'admin' AND `is_active` = 1 LIMIT 1"
             )
             return cursor.fetchone() is not None
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
 
     def needs_initial_admin(self) -> bool:
-        """Returns True when no active admin user exists yet and setup must create one."""
         return not self.has_any_admin_user()
 
     def create_initial_admin(self, username: str, password: str) -> int:
-        """Creates the first admin account explicitly requested by the user."""
         if self.has_any_admin_user():
             raise ValueError("An admin account already exists.")
         return self.create_user(username=username, password=password, role="admin", is_active=True)
@@ -117,76 +112,40 @@ class AuthManager:
             raise ValueError(f"Invalid role '{role}'. Expected one of {self.VALID_ROLES}.")
 
         pw_hash = generate_password_hash(password, method="scrypt")
-        conn = None
-        cursor = None
         try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO `users` (`username`, `password_hash`, `role`, `is_active`)
-                VALUES (%s, %s, %s, %s)
-                """,
-                (clean_user, pw_hash, clean_role, 1 if is_active else 0),
-            )
-            user_id = int(cursor.lastrowid)
-            conn.commit()
-            return user_id
+            with self._get_cursor(commit=True) as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO `users` (`username`, `password_hash`, `role`, `is_active`)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (clean_user, pw_hash, clean_role, 1 if is_active else 0),
+                )
+                return int(cursor.lastrowid)
         except MySQLdb.IntegrityError as e:
-            if conn:
-                conn.rollback()
             raise ValueError(f"User '{clean_user}' already exists.") from e
-        except Exception:
-            if conn:
-                conn.rollback()
-            raise
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
 
     def set_user_role(self, username: str, role: str) -> bool:
         clean_user = (username or "").strip()
         clean_role = (role or "").strip().lower()
         if clean_role not in self.VALID_ROLES:
             raise ValueError(f"Invalid role '{role}'.")
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
+        with self._get_cursor(commit=True) as cursor:
             cursor.execute(
                 "UPDATE `users` SET `role` = %s WHERE `username` = %s",
                 (clean_role, clean_user),
             )
-            updated = cursor.rowcount > 0
-            conn.commit()
-            return updated
-        except Exception:
-            if conn:
-                conn.rollback()
-            raise
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
+            return cursor.rowcount > 0
 
     def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
         clean_user = (username or "").strip()
         if not clean_user:
             return None
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
+        with self._get_cursor() as cursor:
             cursor.execute(
                 """
                 SELECT `id`, `username`, `password_hash`, `role`, `is_active`, `last_login_at`
-                FROM `users`
-                WHERE `username` = %s
+                FROM `users` WHERE `username` = %s
                 """,
                 (clean_user,),
             )
@@ -201,24 +160,11 @@ class AuthManager:
                 "is_active": bool(row[4]),
                 "last_login_at": row[5],
             }
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
 
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
+        with self._get_cursor() as cursor:
             cursor.execute(
-                """
-                SELECT `id`, `username`, `role`, `is_active`, `last_login_at`
-                FROM `users`
-                WHERE `id` = %s
-                """,
+                "SELECT `id`, `username`, `role`, `is_active`, `last_login_at` FROM `users` WHERE `id` = %s",
                 (int(user_id),),
             )
             row = cursor.fetchone()
@@ -231,50 +177,23 @@ class AuthManager:
                 "is_active": bool(row[3]),
                 "last_login_at": row[4],
             }
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
 
     def issue_token_for_user(self, user_id: int) -> Tuple[str, datetime]:
-        """Revokes any prior active tokens for the user and mints a brand-new token on login."""
         raw_token = secrets.token_urlsafe(32)
         token_hash = _hash_token(raw_token)
         now_naive = _utc_now_naive()
         expires_at = now_naive + timedelta(hours=self.token_ttl_hours)
 
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
+        with self._get_cursor(commit=True) as cursor:
             cursor.execute(
-                """
-                UPDATE `user_tokens`
-                SET `revoked_at` = %s
-                WHERE `user_id` = %s AND `revoked_at` IS NULL
-                """,
+                "UPDATE `user_tokens` SET `revoked_at` = %s WHERE `user_id` = %s AND `revoked_at` IS NULL",
                 (now_naive, int(user_id)),
             )
             cursor.execute(
-                """
-                INSERT INTO `user_tokens` (`user_id`, `token_hash`, `expires_at`)
-                VALUES (%s, %s, %s)
-                """,
+                "INSERT INTO `user_tokens` (`user_id`, `token_hash`, `expires_at`) VALUES (%s, %s, %s)",
                 (int(user_id), token_hash, expires_at),
             )
-            conn.commit()
-            return raw_token, expires_at.replace(tzinfo=timezone.utc)
-        except Exception:
-            if conn:
-                conn.rollback()
-            raise
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
+        return raw_token, expires_at.replace(tzinfo=timezone.utc)
 
     def authenticate_and_issue_token(self, username: str, password: str) -> Optional[Dict[str, Any]]:
         user = self.get_user_by_username(username)
@@ -284,25 +203,8 @@ class AuthManager:
             return None
 
         now_naive = _utc_now_naive()
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE `users` SET `last_login_at` = %s WHERE `id` = %s",
-                (now_naive, user["id"]),
-            )
-            conn.commit()
-        except Exception:
-            if conn:
-                conn.rollback()
-            raise
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
+        with self._get_cursor(commit=True) as cursor:
+            cursor.execute("UPDATE `users` SET `last_login_at` = %s WHERE `id` = %s", (now_naive, user["id"]))
 
         token_str, expires_utc = self.issue_token_for_user(user["id"])
         return {
@@ -317,14 +219,7 @@ class AuthManager:
         cleaned = (raw_token or "").strip()
         if not cleaned:
             return None
-        token_hash = _hash_token(cleaned)
-        now_naive = _utc_now_naive()
-
-        conn = None
-        cursor = None
-        try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
+        with self._get_cursor() as cursor:
             cursor.execute(
                 """
                 SELECT u.`id`, u.`username`, u.`role`, u.`is_active`, t.`expires_at`
@@ -335,7 +230,7 @@ class AuthManager:
                   AND t.`expires_at` > %s
                   AND u.`is_active` = 1
                 """,
-                (token_hash, now_naive),
+                (_hash_token(cleaned), _utc_now_naive()),
             )
             row = cursor.fetchone()
             if not row:
@@ -347,37 +242,16 @@ class AuthManager:
                 "is_active": bool(row[3]),
                 "expires_at": row[4],
             }
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
 
     def revoke_token(self, raw_token: Optional[str]) -> None:
         cleaned = (raw_token or "").strip()
         if not cleaned:
             return
-        token_hash = _hash_token(cleaned)
-        now_naive = _utc_now_naive()
-        conn = None
-        cursor = None
         try:
-            conn = self.db_pool.get_connection()
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE `user_tokens`
-                SET `revoked_at` = %s
-                WHERE `token_hash` = %s AND `revoked_at` IS NULL
-                """,
-                (now_naive, token_hash),
-            )
-            conn.commit()
+            with self._get_cursor(commit=True) as cursor:
+                cursor.execute(
+                    "UPDATE `user_tokens` SET `revoked_at` = %s WHERE `token_hash` = %s AND `revoked_at` IS NULL",
+                    (_utc_now_naive(), _hash_token(cleaned)),
+                )
         except Exception:
-            if conn:
-                conn.rollback()
-        finally:
-            if cursor:
-                cursor.close()
-            if conn:
-                conn.close()
+            pass

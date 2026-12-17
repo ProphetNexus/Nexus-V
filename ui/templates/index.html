@@ -1,160 +1,311 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus-V — Threat Intelligence Dashboard</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+{% extends "base.html" %}
+
+{% block title %}Nexus-V — Threat Intelligence Dashboard{% endblock %}
+
+{% block head_extra %}
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
-</head>
-<body
-  class="app-body"
-  data-auth-token="{{ auth_token or '' }}"
-  data-api-graph-url="{{ url_for('api_graph') }}"
->
-  <nav class="top-nav">
-    <div class="nav-links">
-      <a href="{{ url_for('index') }}" class="nav-link active">Dashboard</a>
-      <a href="{{ url_for('settings') }}" class="nav-link">Settings</a>
-    </div>
-    <div class="nav-meta">
-      <span class="user-badge">{{ current_user.username }} ({{ current_user.role }})</span>
-      <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Logout</a>
-    </div>
-  </nav>
+{% endblock %}
 
-  <main class="page-container">
-    <header class="page-header">
+{% block content %}
+  <header class="page-header">
+    <div>
+      <h1>Threat Intelligence Dashboard</h1>
+      <p class="subtitle">Interactive CVE &amp; MITRE ATT&amp;CK visualizations with paginated matching records</p>
+    </div>
+  </header>
+
+  <section class="card">
+    <div class="controls-grid">
+      <div class="field-group">
+        <label for="viz-select">Visualization</label>
+        <select id="viz-select" class="form-control">
+          {% for v in visualizations %}
+          <option value="{{ v.key }}" {% if v.key == default_visualization %}selected{% endif %}>
+            {{ v.title }} ({{ v.key }})
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="window-select">Time Window</label>
+        <select id="window-select" class="form-control">
+          {% for w in valid_windows %}
+          <option value="{{ w }}" {% if w == "1-month" %}selected{% endif %}>{{ w }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="graph-type-select">Graph Type Override</label>
+        <select id="graph-type-select" class="form-control">
+          <option value="" selected>Config Default</option>
+          {% for gt in valid_graph_types %}
+          <option value="{{ gt }}">{{ gt }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="smooth-input">Smoothing Window</label>
+        <input id="smooth-input" type="number" min="1" max="90" step="1" class="form-control" placeholder="Default" />
+      </div>
+    </div>
+
+    <div class="controls-actions">
+      <button id="load-graph-btn" type="button" class="btn btn-primary">Load Graph</button>
+      <button id="reset-overrides-btn" type="button" class="btn btn-secondary">Reset Overrides</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="chart-header">
+      <h2 id="chart-title">Visualization</h2>
+      <span id="chart-status" class="status-pill">Ready</span>
+    </div>
+    <div id="graph-stage" class="graph-stage">
+      <p class="placeholder-text">Select parameters and click Load Graph to render.</p>
+    </div>
+  </section>
+
+  <section class="card" id="cve-records-section">
+    <div class="table-header-bar">
       <div>
-        <h1>Threat Intelligence Dashboard</h1>
-        <p class="subtitle">Interactive CVE &amp; MITRE ATT&amp;CK visualizations</p>
+        <h2>Graphed CVE Records</h2>
+        <p class="subtitle" id="cve-table-context">Showing CVEs matching the active visualization and time window. Click any CVE ID to inspect its overview.</p>
       </div>
-    </header>
+      <div class="table-meta-controls">
+        <span id="cve-total-badge" class="status-pill">0 records</span>
+        <label for="page-size-select" class="sr-only">Rows per page</label>
+        <select id="page-size-select" class="form-control form-control-sm">
+          <option value="10">10 / page</option>
+          <option value="25" selected>25 / page</option>
+          <option value="50">50 / page</option>
+        </select>
+      </div>
+    </div>
 
-    <section class="card">
-      <div class="controls-grid">
-        <div class="field-group">
-          <label for="viz-select">Visualization</label>
-          <select id="viz-select" class="form-control">
-            {% for v in visualizations %}
-            <option value="{{ v.key }}" {% if v.key == default_visualization %}selected{% endif %}>
-              {{ v.title }} ({{ v.key }})
-            </option>
-            {% endfor %}
-          </select>
+    <div id="active-filter-bar" class="filter-bar" style="display: none;">
+      <span id="active-filter-label" class="filter-chip-text"></span>
+      <button id="clear-chart-filter-btn" type="button" class="btn btn-ghost btn-sm">Clear Chart Slice Filter</button>
+    </div>
+
+    <div class="table-responsive">
+      <table class="data-table" id="cve-records-table">
+        <thead>
+          <tr>
+            <th>CVE ID</th>
+            <th>Severity</th>
+            <th>Score</th>
+            <th>Status</th>
+            <th>Published</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody id="cve-table-body">
+          <tr>
+            <td colspan="6" class="placeholder-text">Loading matching CVE records...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="pagination-bar" id="cve-pagination-bar">
+      <button id="prev-page-btn" type="button" class="btn btn-secondary btn-sm" disabled>Previous</button>
+      <span id="page-info-label" class="status-pill">Page 1 of 1</span>
+      <button id="next-page-btn" type="button" class="btn btn-secondary btn-sm" disabled>Next</button>
+    </div>
+  </section>
+
+  <!-- CVE Overview Popup Modal -->
+  <div id="cve-modal-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cve-modal-title" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="cve-modal-title">CVE Overview</h2>
+          <p id="cve-modal-subtitle" class="subtitle"></p>
         </div>
-
-        <div class="field-group">
-          <label for="window-select">Time Window</label>
-          <select id="window-select" class="form-control">
-            {% for w in valid_windows %}
-            <option value="{{ w }}" {% if w == "1-month" %}selected{% endif %}>{{ w }}</option>
-            {% endfor %}
-          </select>
-        </div>
-
-        <div class="field-group">
-          <label for="graph-type-select">Graph Type Override</label>
-          <select id="graph-type-select" class="form-control">
-            <option value="" selected>Config Default</option>
-            {% for gt in valid_graph_types %}
-            <option value="{{ gt }}">{{ gt }}</option>
-            {% endfor %}
-          </select>
-        </div>
-
-        <div class="field-group">
-          <label for="smooth-input">Smoothing Window</label>
-          <input id="smooth-input" type="number" min="1" max="90" step="1" class="form-control" placeholder="Default" />
-        </div>
+        <button id="close-cve-modal-btn" type="button" class="btn btn-secondary btn-sm" aria-label="Close CVE overview">Close</button>
       </div>
-
-      <div class="controls-actions">
-        <button id="load-graph-btn" type="button" class="btn btn-primary">Load Graph</button>
-        <button id="reset-overrides-btn" type="button" class="btn btn-secondary">Reset Overrides</button>
+      <div id="cve-modal-body" class="modal-body">
+        <p class="placeholder-text">Loading CVE details...</p>
       </div>
-    </section>
+    </div>
+  </div>
 
-    <section class="card">
-      <div class="chart-header">
-        <h2 id="chart-title">Visualization</h2>
-        <span id="chart-status" class="status-pill">Ready</span>
-      </div>
-      <div id="graph-stage" class="graph-stage">
-        <p class="placeholder-text">Select parameters and click Load Graph to render.</p>
-      </div>
-    </section>
-  </main>
+  <!-- Server-rendered config data read as plain JSON by the dashboard script -->
+  <script id="nexusv-config-data" type="application/json">
+    {{ {
+      "bearerToken": auth_token or "",
+      "apiGraphUrl": url_for("api_graph"),
+      "apiRecordsUrl": url_for("api_graph_cves"),
+      "apiCveDetailBase": url_for("api_cve_overview", cve_id="__CVE__")
+    } | tojson }}
+  </script>
+{% endblock %}
 
+{% block scripts_extra %}
   <script>
     (function () {
-      const bodyEl = document.body;
-      const vizSelect = document.getElementById("viz-select");
-      const windowSelect = document.getElementById("window-select");
-      const graphTypeSelect = document.getElementById("graph-type-select");
-      const smoothInput = document.getElementById("smooth-input");
-      const loadBtn = document.getElementById("load-graph-btn");
-      const resetBtn = document.getElementById("reset-overrides-btn");
-      const chartTitle = document.getElementById("chart-title");
-      const chartStatus = document.getElementById("chart-status");
-      const graphStage = document.getElementById("graph-stage");
+      var vizSelect = document.getElementById("viz-select");
+      var windowSelect = document.getElementById("window-select");
+      var graphTypeSelect = document.getElementById("graph-type-select");
+      var smoothInput = document.getElementById("smooth-input");
+      var loadBtn = document.getElementById("load-graph-btn");
+      var resetBtn = document.getElementById("reset-overrides-btn");
+      var chartTitle = document.getElementById("chart-title");
+      var chartStatus = document.getElementById("chart-status");
+      var graphStage = document.getElementById("graph-stage");
 
-      const bearerToken = bodyEl.dataset.authToken || "";
-      const apiGraphUrl = bodyEl.dataset.apiGraphUrl || "/api/graph";
+      var pageSizeSelect = document.getElementById("page-size-select");
+      var prevPageBtn = document.getElementById("prev-page-btn");
+      var nextPageBtn = document.getElementById("next-page-btn");
+      var pageInfoLabel = document.getElementById("page-info-label");
+      var cveTotalBadge = document.getElementById("cve-total-badge");
+      var cveTableBody = document.getElementById("cve-table-body");
+      var cveTableContext = document.getElementById("cve-table-context");
+      var activeFilterBar = document.getElementById("active-filter-bar");
+      var activeFilterLabel = document.getElementById("active-filter-label");
+      var clearFilterBtn = document.getElementById("clear-chart-filter-btn");
+
+      var modalBackdrop = document.getElementById("cve-modal-backdrop");
+      var modalTitle = document.getElementById("cve-modal-title");
+      var modalSubtitle = document.getElementById("cve-modal-subtitle");
+      var modalBody = document.getElementById("cve-modal-body");
+      var closeModalBtn = document.getElementById("close-cve-modal-btn");
+
+      var appConfig = {};
+      try {
+        var cfgEl = document.getElementById("nexusv-config-data");
+        appConfig = cfgEl ? JSON.parse(cfgEl.textContent || "{}") : {};
+      } catch (e) {
+        appConfig = {};
+      }
+
+      var bearerToken = appConfig.bearerToken || "";
+      var apiGraphUrl = appConfig.apiGraphUrl || "/api/graph";
+      var apiRecordsUrl = appConfig.apiRecordsUrl || "/api/graph/cves";
+      var apiCveDetailBase = appConfig.apiCveDetailBase || "/api/cve/__CVE__/overview";
+
+      var currentPage = 1;
+      var totalPages = 1;
+      var chartFilter = null;
+
+      function fallbackText(val, defaultVal) {
+        return (val !== null && val !== undefined && val !== "") ? val : defaultVal;
+      }
+
+      function authHeaders() {
+        var h = { "Content-Type": "application/json" };
+        if (bearerToken) h["Authorization"] = "Bearer " + bearerToken;
+        return h;
+      }
+
+      function escapeHtml(value) {
+        var str = fallbackText(value, "");
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
 
       function parseFigureSpec(graphPayload) {
         if (!graphPayload || typeof graphPayload !== "object") return null;
-        const candidate = graphPayload.figure || graphPayload.chart || graphPayload.plotly || graphPayload.data;
+        var candidate = graphPayload.figure || graphPayload.chart || graphPayload.plotly || graphPayload.data;
         if (typeof candidate === "string") {
-          try {
-            return JSON.parse(candidate);
-          } catch (_) {
-            return null;
-          }
+          try { return JSON.parse(candidate); } catch (e) { return null; }
         }
         if (candidate && typeof candidate === "object" && Array.isArray(candidate.data)) {
           return candidate;
         }
         if (typeof graphPayload.figure_json === "string") {
-          try {
-            return JSON.parse(graphPayload.figure_json);
-          } catch (_) {
-            return null;
-          }
+          try { return JSON.parse(graphPayload.figure_json); } catch (e) { return null; }
         }
         return null;
       }
 
+      function applyChartPointFilter(pt) {
+        if (!pt) return;
+        var nextFilter = Object.assign({}, chartFilter || {});
+        var label = pt.label || pt.x || "";
+        var traceName = (pt.fullData && pt.fullData.name) ? String(pt.fullData.name) : "";
+
+        if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].indexOf(String(label).toUpperCase()) !== -1) {
+          nextFilter.severity = String(label).toUpperCase();
+        } else if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].indexOf(traceName.toUpperCase()) !== -1) {
+          nextFilter.severity = traceName.toUpperCase();
+        }
+
+        if (typeof label === "string" && /^\d+\.\d+\s*-\s*\d+\.\d+/.test(label)) {
+          nextFilter.score_bucket = label.replace(/\s*\([^)]+\)\s*$/, "").trim();
+        }
+
+        if (String(vizSelect.value || "").indexOf("kev") !== -1) {
+          nextFilter.kev_only = true;
+        }
+
+        if (Object.keys(nextFilter).length > 0) {
+          chartFilter = nextFilter;
+          currentPage = 1;
+          updateFilterBar();
+          loadGraphCves();
+        }
+      }
+
+      function updateFilterBar() {
+        if (!chartFilter || Object.keys(chartFilter).length === 0) {
+          activeFilterBar.style.display = "none";
+          activeFilterLabel.textContent = "";
+          return;
+        }
+        var parts = [];
+        if (chartFilter.severity) parts.push("Severity: " + chartFilter.severity);
+        if (chartFilter.score_bucket) parts.push("Score Range: " + chartFilter.score_bucket);
+        if (chartFilter.kev_only) parts.push("CISA KEV Only");
+        activeFilterLabel.textContent = "Filtered by chart click: " + parts.join(" • ");
+        activeFilterBar.style.display = "flex";
+      }
+
       function renderGraphInStage(graphPayload, windowVal) {
         if (window.Plotly && typeof window.Plotly.purge === "function") {
-          try { window.Plotly.purge(graphStage); } catch (_) {}
+          try { window.Plotly.purge(graphStage); } catch (e) {}
         }
         graphStage.innerHTML = "";
 
-        const figSpec = parseFigureSpec(graphPayload);
+        var figSpec = parseFigureSpec(graphPayload);
         if (figSpec && window.Plotly && typeof window.Plotly.newPlot === "function") {
-          const plotDiv = document.createElement("div");
+          var plotDiv = document.createElement("div");
           plotDiv.style.width = "100%";
           plotDiv.style.minHeight = "400px";
           graphStage.appendChild(plotDiv);
 
-          const layout = Object.assign(
+          var layout = Object.assign(
             {
               paper_bgcolor: "#0b1322",
               plot_bgcolor: "#0b1322",
               font: { color: "#e6edf7" },
-              autosize: true,
+              autosize: true
             },
             figSpec.layout || {}
           );
-          const config = Object.assign({ responsive: true, displaylogo: false }, figSpec.config || {});
-          window.Plotly.newPlot(plotDiv, figSpec.data || [], layout, config);
+          var config = Object.assign({ responsive: true, displaylogo: false }, figSpec.config || {});
+          window.Plotly.newPlot(plotDiv, figSpec.data || [], layout, config).then(function (gd) {
+            if (gd && typeof gd.on === "function") {
+              gd.on("plotly_click", function (eventData) {
+                if (eventData && Array.isArray(eventData.points) && eventData.points.length > 0) {
+                  applyChartPointFilter(eventData.points[0]);
+                }
+              });
+            }
+          });
           chartStatus.textContent = "Rendered (" + windowVal + ")";
           return;
         }
 
         if (typeof graphPayload.html === "string" && graphPayload.html.trim().length > 0) {
-          const iframe = document.createElement("iframe");
+          var iframe = document.createElement("iframe");
           iframe.srcdoc = graphPayload.html;
           iframe.style.width = "100%";
           iframe.style.minHeight = "420px";
@@ -165,9 +316,9 @@
           return;
         }
 
-        const imgSrc = graphPayload.image_url || graphPayload.image;
+        var imgSrc = graphPayload.image_url || graphPayload.image;
         if (typeof imgSrc === "string" && imgSrc.trim().length > 0) {
-          const img = document.createElement("img");
+          var img = document.createElement("img");
           img.src = imgSrc;
           img.alt = graphPayload.title || "Visualization";
           img.className = "graph-image";
@@ -176,7 +327,7 @@
           return;
         }
 
-        const pre = document.createElement("pre");
+        var pre = document.createElement("pre");
         pre.style.margin = "0";
         pre.style.color = "#e6edf7";
         pre.style.whiteSpace = "pre-wrap";
@@ -185,52 +336,255 @@
         chartStatus.textContent = "Rendered (" + windowVal + ")";
       }
 
-      async function loadGraph() {
-        const queryType = vizSelect ? vizSelect.value : "";
-        const windowType = windowSelect ? windowSelect.value : "1-month";
-        const graphType = graphTypeSelect ? graphTypeSelect.value : "";
-        const smoothRaw = smoothInput ? smoothInput.value.trim() : "";
+      function renderCveRows(rows) {
+        if (!Array.isArray(rows) || rows.length === 0) {
+          cveTableBody.innerHTML =
+            "<tr><td colspan=\"6\" class=\"placeholder-text\">No matching CVE records found for this view.</td></tr>";
+          return;
+        }
+        cveTableBody.innerHTML = rows.map(function (r) {
+          var cveId = escapeHtml(r.cve_id || "");
+          var sev = escapeHtml(r.severity || "N/A");
+          var sevClass = String(r.severity || "").toLowerCase();
+          var score = (r.score !== null && r.score !== undefined) ? escapeHtml(Number(r.score).toFixed(1)) : "N/A";
+          var status = escapeHtml(r.vuln_status || "N/A");
+          var pub = escapeHtml(String(r.published || "").slice(0, 19).replace("T", " "));
+          var desc = escapeHtml(r.description || "");
+          return (
+            "<tr>" +
+              "<td><button type=\"button\" class=\"cve-link-btn\" data-cve-id=\"" + cveId + "\">" + cveId + "</button></td>" +
+              "<td><span class=\"sev-pill sev-" + escapeHtml(sevClass) + "\">" + sev + "</span></td>" +
+              "<td>" + score + "</td>" +
+              "<td>" + status + "</td>" +
+              "<td class=\"nowrap-cell\">" + pub + "</td>" +
+              "<td class=\"desc-cell\">" + desc + "</td>" +
+            "</tr>"
+          );
+        }).join("");
+      }
 
-        const selectedOption = vizSelect && vizSelect.selectedOptions && vizSelect.selectedOptions[0];
-        const fallbackLabel = selectedOption ? selectedOption.textContent.split(" (")[0] : queryType;
+      function updatePaginationControls(page, pages, total) {
+        currentPage = page;
+        totalPages = Math.max(1, pages || 1);
+        pageInfoLabel.textContent = "Page " + currentPage + " of " + totalPages;
+        cveTotalBadge.textContent = (total || 0) + " records";
+        prevPageBtn.disabled = currentPage <= 1;
+        nextPageBtn.disabled = currentPage >= totalPages;
+      }
+
+      async function loadGraphCves() {
+        var queryType = vizSelect ? vizSelect.value : "";
+        var windowType = windowSelect ? windowSelect.value : "1-month";
+        var pageSize = pageSizeSelect ? (parseInt(pageSizeSelect.value, 10) || 25) : 25;
+
+        var params = new URLSearchParams({
+          query_type: queryType,
+          window_type: windowType,
+          page: String(currentPage),
+          page_size: String(pageSize)
+        });
+        if (chartFilter && chartFilter.severity) params.set("severity", chartFilter.severity);
+        if (chartFilter && chartFilter.score_bucket) params.set("score_bucket", chartFilter.score_bucket);
+        if (chartFilter && chartFilter.kev_only) params.set("kev_only", "1");
+
+        cveTableBody.innerHTML =
+          "<tr><td colspan=\"6\" class=\"placeholder-text\">Loading matching CVE records...</td></tr>";
+
+        try {
+          var headers = {};
+          if (bearerToken) headers["Authorization"] = "Bearer " + bearerToken;
+          var resp = await fetch(apiRecordsUrl + "?" + params.toString(), { headers: headers });
+          var data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || "Failed to load CVE records.");
+          }
+          cveTableContext.textContent =
+            "Records for " + (data.query_type || queryType) + " (" + (data.window_type || windowType) + "). Click any CVE ID for its overview.";
+          renderCveRows(data.items || []);
+          updatePaginationControls(data.page || 1, data.total_pages || 1, data.total || 0);
+        } catch (err) {
+          cveTableBody.innerHTML =
+            "<tr><td colspan=\"6\" class=\"alert alert-error\">" + escapeHtml(err.message || err) + "</td></tr>";
+        }
+      }
+
+      function openModalShell(cveId) {
+        modalTitle.textContent = cveId;
+        modalSubtitle.textContent = "Loading overview & intelligence details...";
+        modalBody.innerHTML = "<p class=\"placeholder-text\">Fetching CVE overview...</p>";
+        modalBackdrop.style.display = "flex";
+      }
+
+      function closeModal() {
+        modalBackdrop.style.display = "none";
+      }
+
+      function renderCveOverviewModal(payload) {
+        var ov = payload.overview || {};
+        var products = payload.affected_products || [];
+        var metrics = payload.metrics || [];
+        var kev = payload.kev_advisory || null;
+        var related = payload.related_by_cwe || [];
+
+        modalTitle.textContent = ov.cve_id || modalTitle.textContent;
+        modalSubtitle.textContent =
+          "Status: " + fallbackText(ov.vuln_status, "N/A") +
+          " • Published: " + String(fallbackText(ov.published, "N/A")).slice(0, 19) +
+          " • Modified: " + String(fallbackText(ov.last_modified, "N/A")).slice(0, 19);
+
+        var kvItems = [
+          ["CVSS Score", fallbackText(ov.score, "N/A")],
+          ["Severity", fallbackText(ov.severity, "N/A")],
+          ["CVSS Version", fallbackText(ov.cvss_version, "N/A")],
+          ["Access Vector", fallbackText(ov.access_vector, "N/A")],
+          ["Exploitability", fallbackText(ov.exploitability_score, "N/A")],
+          ["Impact", fallbackText(ov.impact_score, "N/A")],
+          ["Weaknesses", fallbackText(ov.weaknesses, "N/A")],
+          ["Source", fallbackText(ov.source_identifier, "N/A")]
+        ];
+
+        var html = "<div class=\"modal-kv-grid\">";
+        kvItems.forEach(function (pair) {
+          html +=
+            "<div class=\"modal-kv-tile\">" +
+              "<span class=\"stat-label\">" + escapeHtml(pair[0]) + "</span>" +
+              "<strong class=\"modal-kv-val\">" + escapeHtml(pair[1]) + "</strong>" +
+            "</div>";
+        });
+        html += "</div>";
+
+        if (ov.cvss_vector) {
+          html += "<div class=\"modal-block\"><h3>Vector String</h3><code class=\"vector-code\">" + escapeHtml(ov.cvss_vector) + "</code></div>";
+        }
+
+        html += "<div class=\"modal-block\"><h3>Description</h3><p>" + escapeHtml(fallbackText(ov.description, "No description available.")) + "</p></div>";
+
+        if (kev) {
+          html +=
+            "<div class=\"modal-block kev-callout\">" +
+              "<h3>CISA KEV Advisory</h3>" +
+              "<p><strong>" + escapeHtml(fallbackText(kev.cisa_vulnerability_name, "Known Exploited Vulnerability")) + "</strong> (Added: " + escapeHtml(fallbackText(kev.cisa_kev_date, "")) + ")</p>" +
+              "<p>Required Action: " + escapeHtml(fallbackText(kev.cisa_action, "See CISA KEV catalog.")) + "</p>" +
+            "</div>";
+        }
+
+        html += "<div class=\"modal-block\"><h3>Metrics Breakdown (" + metrics.length + ")</h3>";
+        if (metrics.length === 0) {
+          html += "<p class=\"muted\">No additional metric entries recorded.</p>";
+        } else {
+          html += "<ul class=\"modal-list\">";
+          metrics.slice(0, 8).forEach(function (m) {
+            html +=
+              "<li>" +
+                "<strong>" + escapeHtml(fallbackText(m.metric_type, "")) + "</strong> (" + escapeHtml(fallbackText(m.metric_role_or_type, "")) + "): " +
+                "Score " + escapeHtml(fallbackText(m.base_score, "N/A")) + " / " + escapeHtml(fallbackText(m.severity, "N/A")) +
+                " — " + escapeHtml(fallbackText(m.source, "")) +
+              "</li>";
+          });
+          html += "</ul>";
+        }
+        html += "</div>";
+
+        html += "<div class=\"modal-block\"><h3>Affected Products (" + products.length + ")</h3>";
+        if (products.length === 0) {
+          html += "<p class=\"muted\">No CPE product entries recorded.</p>";
+        } else {
+          html += "<ul class=\"modal-list\">";
+          products.slice(0, 12).forEach(function (p) {
+            var vp = [p.vendor, p.product].filter(Boolean).join(":") || p.cpe_string;
+            var bounds = [
+              p.version_start ? "from " + p.version_start : "",
+              p.version_end ? "to " + p.version_end : ""
+            ].filter(Boolean).join(" ");
+            html +=
+              "<li>" +
+                "<strong>" + escapeHtml(vp) + "</strong> " +
+                (bounds ? "<em>(" + escapeHtml(bounds) + ")</em> " : "") +
+                "<span class=\"muted\">[" + escapeHtml(fallbackText(p.cpe_string, "")) + "]</span>" +
+              "</li>";
+          });
+          if (products.length > 12) {
+            html += "<li class=\"muted\">...and " + (products.length - 12) + " more entries.</li>";
+          }
+          html += "</ul>";
+        }
+        html += "</div>";
+
+        if (related.length > 0) {
+          html += "<div class=\"modal-block\"><h3>Related CVEs (Same CWE)</h3><div class=\"related-chips\">";
+          related.forEach(function (rel) {
+            var rId = escapeHtml(rel.cve_id || "");
+            html += "<button type=\"button\" class=\"cve-link-btn related-cve-btn\" data-cve-id=\"" + rId + "\">" + rId + "</button>";
+          });
+          html += "</div></div>";
+        }
+
+        modalBody.innerHTML = html;
+      }
+
+      async function openCveOverview(cveId) {
+        if (!cveId) return;
+        openModalShell(cveId);
+        try {
+          var headers = {};
+          if (bearerToken) headers["Authorization"] = "Bearer " + bearerToken;
+          var url = apiCveDetailBase.replace("__CVE__", encodeURIComponent(cveId));
+          var resp = await fetch(url, { headers: headers });
+          var data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || "Unable to load CVE overview.");
+          }
+          renderCveOverviewModal(data);
+        } catch (err) {
+          modalBody.innerHTML = "<div class=\"alert alert-error\">" + escapeHtml(err.message || err) + "</div>";
+        }
+      }
+
+      async function loadGraph() {
+        var queryType = vizSelect ? vizSelect.value : "";
+        var windowType = windowSelect ? windowSelect.value : "1-month";
+        var graphType = graphTypeSelect ? graphTypeSelect.value : "";
+        var smoothRaw = smoothInput ? smoothInput.value.trim() : "";
+
+        var selectedOption = (vizSelect && vizSelect.selectedOptions) ? vizSelect.selectedOptions[0] : null;
+        var fallbackLabel = selectedOption ? selectedOption.textContent.split(" (")[0] : queryType;
         if (chartTitle) chartTitle.textContent = fallbackLabel || "Visualization";
         if (chartStatus) chartStatus.textContent = "Loading...";
         if (loadBtn) loadBtn.disabled = true;
 
-        const body = {
-          query_type: queryType,
-          window_type: windowType,
-        };
+        currentPage = 1;
+        chartFilter = null;
+        updateFilterBar();
+
+        var body = { query_type: queryType, window_type: windowType };
         if (graphType) body.graph_type = graphType;
         if (smoothRaw) {
-          const parsedSmooth = parseInt(smoothRaw, 10);
+          var parsedSmooth = parseInt(smoothRaw, 10);
           if (!Number.isNaN(parsedSmooth) && parsedSmooth > 0) {
             body.smooth = parsedSmooth;
           }
         }
 
-        const headers = { "Content-Type": "application/json" };
-        if (bearerToken) headers["Authorization"] = "Bearer " + bearerToken;
-
         try {
-          const resp = await fetch(apiGraphUrl, {
+          var resp = await fetch(apiGraphUrl, {
             method: "POST",
-            headers: headers,
-            body: JSON.stringify(body),
+            headers: authHeaders(),
+            body: JSON.stringify(body)
           });
-          const data = await resp.json();
+          var data = await resp.json();
           if (!resp.ok || !data.ok) {
             throw new Error(data.error || "Failed to load graph.");
           }
-          const graphPayload = data.graph || {};
+          var graphPayload = data.graph || {};
           if (chartTitle && graphPayload.title) {
             chartTitle.textContent = graphPayload.title;
           }
           renderGraphInStage(graphPayload, windowType);
+          await loadGraphCves();
         } catch (err) {
           if (chartStatus) chartStatus.textContent = "Error";
           graphStage.innerHTML = "";
-          const errBox = document.createElement("div");
+          var errBox = document.createElement("div");
           errBox.className = "alert alert-error";
           errBox.textContent = String(err.message || err);
           graphStage.appendChild(errBox);
@@ -239,10 +593,7 @@
         }
       }
 
-      if (loadBtn) {
-        loadBtn.addEventListener("click", loadGraph);
-      }
-
+      if (loadBtn) loadBtn.addEventListener("click", loadGraph);
       if (resetBtn) {
         resetBtn.addEventListener("click", function () {
           if (graphTypeSelect) graphTypeSelect.value = "";
@@ -250,11 +601,59 @@
           loadGraph();
         });
       }
+      if (pageSizeSelect) {
+        pageSizeSelect.addEventListener("change", function () {
+          currentPage = 1;
+          loadGraphCves();
+        });
+      }
+      if (prevPageBtn) {
+        prevPageBtn.addEventListener("click", function () {
+          if (currentPage > 1) {
+            currentPage -= 1;
+            loadGraphCves();
+          }
+        });
+      }
+      if (nextPageBtn) {
+        nextPageBtn.addEventListener("click", function () {
+          if (currentPage < totalPages) {
+            currentPage += 1;
+            loadGraphCves();
+          }
+        });
+      }
+      if (clearFilterBtn) {
+        clearFilterBtn.addEventListener("click", function () {
+          chartFilter = null;
+          currentPage = 1;
+          updateFilterBar();
+          loadGraphCves();
+        });
+      }
+
+      document.addEventListener("click", function (ev) {
+        var btn = ev.target.closest ? ev.target.closest(".cve-link-btn") : null;
+        if (btn && btn.dataset.cveId) {
+          openCveOverview(btn.dataset.cveId);
+        }
+      });
+
+      if (closeModalBtn) closeModalBtn.addEventListener("click", closeModal);
+      if (modalBackdrop) {
+        modalBackdrop.addEventListener("click", function (ev) {
+          if (ev.target === modalBackdrop) closeModal();
+        });
+      }
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && modalBackdrop.style.display !== "none") {
+          closeModal();
+        }
+      });
 
       if (vizSelect && vizSelect.value) {
         loadGraph();
       }
     })();
   </script>
-</body>
-</html>
+{% endblock %}

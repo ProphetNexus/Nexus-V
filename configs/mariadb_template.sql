@@ -4,6 +4,9 @@ COLLATE utf8mb4_unicode_ci;
 
 USE `CVE_DB`;
 
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+SET collation_connection = 'utf8mb4_unicode_ci';
+
 
 CREATE TABLE IF NOT EXISTS `sync_state` (
     `sync_key` VARCHAR(64) NOT NULL DEFAULT 'nvd_cves',
@@ -189,8 +192,8 @@ CREATE OR REPLACE VIEW `v_cve_products` AS
 SELECT
     `id`,
     `cve_id`,
-    SUBSTRING_INDEX(SUBSTRING_INDEX(`cpe_string`, ':', 4), ':', -1) AS `vendor`,
-    SUBSTRING_INDEX(SUBSTRING_INDEX(`cpe_string`, ':', 5), ':', -1) AS `product`,
+    SUBSTRING_INDEX(SUBSTRING_INDEX(`cpe_string`, _utf8mb4 ':' COLLATE utf8mb4_unicode_ci, 4), _utf8mb4 ':' COLLATE utf8mb4_unicode_ci, -1) AS `vendor`,
+    SUBSTRING_INDEX(SUBSTRING_INDEX(`cpe_string`, _utf8mb4 ':' COLLATE utf8mb4_unicode_ci, 5), _utf8mb4 ':' COLLATE utf8mb4_unicode_ci, -1) AS `product`,
     `cpe_string`,
     `vulnerable`,
     `match_criteria_id`,
@@ -199,12 +202,20 @@ SELECT
     `version_start_excluding`,
     `version_end_excluding`,
     `version_end_including`,
-    COALESCE(NULLIF(`version_start_including`, 'NONE'), NULLIF(`version_start_excluding`, 'NONE'), 'NONE') AS `version_start`,
-    COALESCE(NULLIF(`version_end_excluding`, 'NONE'), NULLIF(`version_end_including`, 'NONE'), 'NONE') AS `version_end`,
+    COALESCE(
+        NULLIF(`version_start_including`, _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci),
+        NULLIF(`version_start_excluding`, _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci),
+        _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci
+    ) AS `version_start`,
+    COALESCE(
+        NULLIF(`version_end_excluding`, _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci),
+        NULLIF(`version_end_including`, _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci),
+        _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci
+    ) AS `version_end`,
     CASE
-        WHEN `version_end_excluding` <> 'NONE' THEN 'excluding'
-        WHEN `version_end_including` <> 'NONE' THEN 'including'
-        ELSE 'none'
+        WHEN `version_end_excluding` <> _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci THEN _utf8mb4 'excluding' COLLATE utf8mb4_unicode_ci
+        WHEN `version_end_including` <> _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci THEN _utf8mb4 'including' COLLATE utf8mb4_unicode_ci
+        ELSE _utf8mb4 'none' COLLATE utf8mb4_unicode_ci
     END AS `boundary_type`
 FROM `cve_affected_products`;
 
@@ -212,10 +223,10 @@ FROM `cve_affected_products`;
 CREATE OR REPLACE VIEW `v_cve_primary_cwe` AS
 SELECT
     c.`cve_id`,
-    TRIM(SUBSTRING_INDEX(c.`weaknesses`, ',', 1)) AS `cwe`,
+    TRIM(SUBSTRING_INDEX(c.`weaknesses`, _utf8mb4 ',' COLLATE utf8mb4_unicode_ci, 1)) AS `cwe`,
     c.`published`,
     c.`description`,
     c.`vuln_status`
 FROM `cves` c
-WHERE c.`weaknesses` <> ''
-  AND c.`weaknesses` <> 'NONE';
+WHERE c.`weaknesses` <> _utf8mb4 '' COLLATE utf8mb4_unicode_ci
+  AND c.`weaknesses` <> _utf8mb4 'NONE' COLLATE utf8mb4_unicode_ci;
