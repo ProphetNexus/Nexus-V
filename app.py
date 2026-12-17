@@ -37,6 +37,14 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 _SYNC_LOCK = threading.Lock()
 _ACTIVE_SYNC_THREADS: dict[str, threading.Thread] = {}
+_MODULE_LOGGER: Optional[log_manager] = None
+
+
+def _get_module_logger() -> log_manager:
+    global _MODULE_LOGGER
+    if _MODULE_LOGGER is None:
+        _MODULE_LOGGER = log_manager()
+    return _MODULE_LOGGER
 
 
 def _sanitize_for_json(obj: Any) -> Any:
@@ -64,15 +72,15 @@ def _sanitize_for_json(obj: Any) -> Any:
     if callable(item_fn):
         try:
             return _sanitize_for_json(item_fn())
-        except Exception:
-            pass
+        except Exception as exc:
+            _get_module_logger().log_error(f"Failed calling .item() during JSON sanitization: {exc}")
 
     isoformat_fn = getattr(obj, "isoformat", None)
     if callable(isoformat_fn):
         try:
             return _sanitize_for_json(isoformat_fn())
-        except Exception:
-            pass
+        except Exception as exc:
+            _get_module_logger().log_error(f"Failed calling .isoformat() during JSON sanitization: {exc}")
 
     return _CONTROL_CHARS_RE.sub("", str(obj))
 
@@ -85,7 +93,8 @@ def _figure_to_dict(fig_obj: Any) -> Optional[dict[str, Any]]:
             parsed = json.loads(fig_obj)
             if isinstance(parsed, dict):
                 return _sanitize_for_json(parsed)
-        except Exception:
+        except Exception as exc:
+            _get_module_logger().log_error(f"Failed parsing Plotly figure JSON string: {exc}")
             return None
     to_plotly_json_fn = getattr(fig_obj, "to_plotly_json", None)
     if callable(to_plotly_json_fn):
@@ -96,7 +105,8 @@ def _figure_to_dict(fig_obj: Any) -> Optional[dict[str, Any]]:
         if isinstance(raw, str):
             try:
                 return _sanitize_for_json(json.loads(raw))
-            except Exception:
+            except Exception as exc:
+                _get_module_logger().log_error(f"Failed parsing Plotly figure .to_json() output: {exc}")
                 return {"raw_json": _sanitize_for_json(raw)}
         return _sanitize_for_json(raw)
     return None
@@ -150,8 +160,8 @@ def get_ui_config() -> dict:
                     cfg["ssl_context"] = ui_section["ssl_context"]
                 if "debug" in ui_section:
                     cfg["debug"] = bool(ui_section["debug"])
-        except Exception:
-            pass
+        except Exception as exc:
+            _get_module_logger().log_error(f"Failed loading UI config from '{ui_conf_path}': {exc}")
     return cfg
 
 
@@ -204,8 +214,8 @@ def _run_sync_worker(
         for key in (sync_key, "ui_sync_request"):
             try:
                 upsert_manager.record_sync(sync_key=key, mode=mode_label, status="failed", records_processed=0)
-            except Exception:
-                pass
+            except Exception as record_exc:
+                logger.log_error(f"Failed recording failure sync state for '{key}': {record_exc}")
         logger.log_error(f"Sync failed (source={source}, mode={sync_mode}, triggered_by='{triggered_by}'): {exc}")
     finally:
         with _SYNC_LOCK:
@@ -355,6 +365,7 @@ def create_app() -> Flask:
         if auth_manager.needs_initial_admin():
             if request.endpoint in ("setup_admin", "api_setup_admin"):
                 return None
+            logger.log_warning(f"Blocked uninitialized access to '{request.path}'; initial admin setup required.")
             if request.path.startswith("/api/") or request.is_json:
                 return jsonify(
                     {
@@ -372,6 +383,7 @@ def create_app() -> Flask:
                 g.current_user = token_user
                 g.active_token = bearer
                 return None
+            logger.log_warning(f"Invalid bearer token presented on '{request.path}' from {request.remote_addr}.")
 
         session_token = session.get("auth_token")
         if session_token:
@@ -380,6 +392,7 @@ def create_app() -> Flask:
                 g.current_user = token_user
                 g.active_token = session_token
             else:
+                logger.log_warning(f"Invalid or expired session token on '{request.path}'; clearing session.")
                 session.clear()
         return None
 
@@ -387,6 +400,7 @@ def create_app() -> Flask:
         @wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             if not getattr(g, "current_user", None):
+                logger.log_warning(f"Unauthenticated access attempt to '{request.path}' from {request.remote_addr}.")
                 if request.path.startswith("/api/") or request.is_json:
                     return jsonify({"ok": False, "error": "Authentication required."}), 401
                 return redirect(url_for("login", next=request.path))
@@ -398,10 +412,14 @@ def create_app() -> Flask:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             user = getattr(g, "current_user", None)
             if not user:
+                logger.log_warning(f"Unauthenticated admin route access to '{request.path}' from {request.remote_addr}.")
                 if request.path.startswith("/api/") or request.is_json:
                     return jsonify({"ok": False, "error": "Authentication required."}), 401
                 return redirect(url_for("login", next=request.path))
             if user.get("role") != "admin":
+                logger.log_error(
+                    f"Forbidden admin route access to '{request.path}' by user '{user.get('username')}' (role={user.get('role')})."
+                )
                 if request.path.startswith("/api/") or request.is_json:
                     return jsonify({"ok": False, "error": "Admin privileges required."}), 403
                 return render_template(
@@ -418,6 +436,22 @@ def create_app() -> Flask:
             return fn(*args, **kwargs)
         return wrapper
 
+    @flask_app.errorhandler(Exception)
+    def handle_unhandled_exception(exc: Exception):
+        logger.log_critical(f"Unhandled exception on '{request.method} {request.path}': {exc}")
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"ok": False, "error": "Internal server error."}), 500
+        return render_template(
+            "settings.html",
+            active_page="settings",
+            current_user=getattr(g, "current_user", None),
+            auth_token=getattr(g, "active_token", None),
+            error_message="An unexpected error occurred while processing your request.",
+            db_stats={},
+            visualizations=_build_visualizations_catalog(graph_manager),
+            valid_windows=VALID_WINDOWS,
+            valid_graph_types=VALID_GRAPH_TYPES,
+        ), 500
 
     @flask_app.route("/favicon.ico")
     def favicon():
@@ -440,6 +474,7 @@ def create_app() -> Flask:
             confirm_password = request.form.get("confirm_password") or ""
             if password != confirm_password:
                 error_msg = "Passwords do not match."
+                logger.log_error(f"Initial admin setup failed for '{submitted_username}': passwords do not match.")
             else:
                 try:
                     auth_manager.create_initial_admin(submitted_username, password)
@@ -452,13 +487,18 @@ def create_app() -> Flask:
                     logger.log_info(f"Initial admin account '{submitted_username}' created.")
                     return redirect(url_for("index"))
                 except ValueError as exc:
-                    error_msg = str(exc)
+                    error_msg = "Unable to create admin account with the provided details."
+                    logger.log_error(f"Initial admin setup validation error for '{submitted_username}': {exc}")
+                except Exception as exc:
+                    error_msg = "Failed to create initial admin account due to an internal error."
+                    logger.log_error(f"Initial admin setup failed for '{submitted_username}': {exc}")
 
         return render_template("setup_admin.html", error_message=error_msg, username=submitted_username)
 
     @flask_app.route("/api/setup-admin", methods=["POST"])
     def api_setup_admin():
         if not auth_manager.needs_initial_admin():
+            logger.log_error("API initial admin setup rejected: initial admin already exists.")
             return jsonify({"ok": False, "error": "Initial admin already exists."}), 409
 
         payload = request.get_json(silent=True) or {}
@@ -466,6 +506,7 @@ def create_app() -> Flask:
         password = payload.get("password") or ""
         confirm_password = payload.get("confirm_password")
         if confirm_password is not None and password != confirm_password:
+            logger.log_error(f"API initial admin setup failed for '{username}': passwords do not match.")
             return jsonify({"ok": False, "error": "Passwords do not match."}), 400
 
         try:
@@ -487,7 +528,11 @@ def create_app() -> Flask:
                 }
             ), 201
         except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            logger.log_error(f"API initial admin setup validation error for '{username}': {exc}")
+            return jsonify({"ok": False, "error": "Invalid admin account parameters."}), 400
+        except Exception as exc:
+            logger.log_error(f"API initial admin setup failed for '{username}': {exc}")
+            return jsonify({"ok": False, "error": "Failed to create initial admin account."}), 500
 
     @flask_app.route("/login", methods=["GET", "POST"])
     def login():
@@ -504,7 +549,12 @@ def create_app() -> Flask:
         if request.method == "POST":
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
-            auth_result = auth_manager.authenticate_and_issue_token(username, password)
+            try:
+                auth_result = auth_manager.authenticate_and_issue_token(username, password)
+            except Exception as exc:
+                logger.log_error(f"Authentication error for user '{username}': {exc}")
+                auth_result = None
+
             if auth_result:
                 session.clear()
                 session["auth_token"] = auth_result["token"]
@@ -512,16 +562,23 @@ def create_app() -> Flask:
                 session["role"] = auth_result["role"]
                 logger.log_info(f"User '{auth_result['username']}' (role={auth_result['role']}) logged in.")
                 return redirect(next_url)
+
             error_msg = "Invalid username or password."
+            logger.log_error(f"Failed login attempt for username '{username}' from {request.remote_addr}.")
 
         return render_template("login.html", error_message=error_msg, next_url=next_url)
 
     @flask_app.route("/logout", methods=["POST", "GET"])
     def logout():
         token_to_revoke = getattr(g, "active_token", None) or session.get("auth_token")
+        username_for_log = session.get("username") or (getattr(g, "current_user", None) or {}).get("username") or "unknown"
         if token_to_revoke:
-            auth_manager.revoke_token(token_to_revoke)
+            try:
+                auth_manager.revoke_token(token_to_revoke)
+            except Exception as exc:
+                logger.log_error(f"Failed revoking token on logout for '{username_for_log}': {exc}")
         session.clear()
+        logger.log_info(f"User '{username_for_log}' logged out.")
         return redirect(url_for("login"))
 
     @flask_app.route("/")
@@ -563,10 +620,12 @@ def create_app() -> Flask:
         if not query_type and catalog:
             query_type = catalog[0]["key"]
         if query_type not in valid_keys:
+            logger.log_error(f"Invalid visualization requested in /api/graph: '{query_type}'.")
             return jsonify({"ok": False, "error": f"Unknown visualization '{query_type}'."}), 400
 
         window_type = str(src.get("window_type") or src.get("window") or "1-month").strip()
         if window_type not in VALID_WINDOWS:
+            logger.log_error(f"Invalid window_type requested in /api/graph: '{window_type}'.")
             return jsonify({"ok": False, "error": f"Invalid window_type '{window_type}'."}), 400
 
         raw_override = src.get("graph_type")
@@ -574,6 +633,7 @@ def create_app() -> Flask:
         if raw_override not in (None, "", "default", "config"):
             graph_type = str(raw_override).strip().lower()
             if graph_type not in VALID_GRAPH_TYPES:
+                logger.log_error(f"Invalid graph_type override requested in /api/graph: '{graph_type}'.")
                 return jsonify({"ok": False, "error": f"Invalid graph_type '{graph_type}'."}), 400
 
         raw_smooth = src.get("smooth")
@@ -583,7 +643,8 @@ def create_app() -> Flask:
                 smooth_val = int(raw_smooth)
                 if smooth_val <= 1:
                     smooth_val = None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                logger.log_error(f"Invalid smoothing window '{raw_smooth}' in /api/graph: {exc}")
                 return jsonify({"ok": False, "error": "Smoothing window must be an integer."}), 400
 
         try:
@@ -608,7 +669,7 @@ def create_app() -> Flask:
             )
         except Exception as exc:
             logger.log_error(f"Graph generation failed for '{query_type}': {exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 500
+            return jsonify({"ok": False, "error": "Failed to generate graph."}), 500
 
     @flask_app.route("/api/graph/cves", methods=["GET"])
     @login_required
@@ -619,10 +680,12 @@ def create_app() -> Flask:
         if not query_type and catalog:
             query_type = catalog[0]["key"]
         if query_type not in valid_keys:
+            logger.log_error(f"Invalid visualization requested in /api/graph/cves: '{query_type}'.")
             return jsonify({"ok": False, "error": f"Unknown visualization '{query_type}'."}), 400
 
         window_type = str(request.args.get("window_type") or "1-month").strip()
         if window_type not in VALID_WINDOWS:
+            logger.log_error(f"Invalid window_type requested in /api/graph/cves: '{window_type}'.")
             return jsonify({"ok": False, "error": f"Invalid window_type '{window_type}'."}), 400
 
         try:
@@ -688,6 +751,7 @@ def create_app() -> Flask:
     def api_cve_overview(cve_id: str):
         cleaned_id = (cve_id or "").strip().upper()
         if not _CVE_ID_RE.match(cleaned_id):
+            logger.log_error(f"Invalid CVE identifier format requested: '{cve_id}'.")
             return jsonify({"ok": False, "error": "Invalid CVE identifier format."}), 400
 
         try:
@@ -707,6 +771,7 @@ def create_app() -> Flask:
 
             ov_rows = _run_named("cve_popup_overview", (cleaned_id,))
             if not ov_rows:
+                logger.log_error(f"CVE overview lookup miss for '{cleaned_id}'.")
                 return jsonify({"ok": False, "error": f"CVE '{cleaned_id}' not found."}), 404
             overview = ov_rows[0]
 
@@ -782,6 +847,7 @@ def create_app() -> Flask:
                     existing = _ACTIVE_SYNC_THREADS.get(src_name)
                     if existing and existing.is_alive():
                         already_running.append(src_name)
+                        logger.log_warning(f"Sync skipped for '{src_name}': already running.")
                         continue
                     t = threading.Thread(
                         target=_run_sync_worker,
@@ -815,7 +881,7 @@ def create_app() -> Flask:
             )
         except Exception as exc:
             logger.log_error(f"Sync failed for admin '{admin_username}': {exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 500
+            return jsonify({"ok": False, "error": "Failed to start sync job."}), 500
 
     @flask_app.route("/api/sync/status", methods=["GET"])
     @login_required
@@ -847,7 +913,8 @@ def create_app() -> Flask:
                                 "updated_at": row[4],
                             }
                         )
-        except Exception:
+        except Exception as exc:
+            logger.log_error(f"Failed querying sync_state in /api/sync/status: {exc}")
             latest_ui_sync = None
 
         return jsonify(
