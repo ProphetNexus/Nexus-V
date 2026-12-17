@@ -5,7 +5,6 @@ import pandas as pd
 from modules.database.db_filler import Upsert
 from modules.database.db_pool import DatabasePool
 from modules.database.db_reader import DBReader
-from modules.logger import log_manager
 
 
 class DatabaseManager:
@@ -14,7 +13,6 @@ class DatabaseManager:
         db_pool: Optional[DatabasePool] = None,
         queries_config_path: Optional[Path] = None,
     ):
-        self.logger = log_manager()
         self._owns_pool = db_pool is None
         self.pool = db_pool if db_pool is not None else DatabasePool()
         self.reader = DBReader(db_pool=self.pool, config_path=queries_config_path)

@@ -4,7 +4,6 @@ import pandas as pd
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from modules.database.db_pool import DatabasePool
-from modules.logger import log_manager
 from modules.project_root import get_project_root
 
 
@@ -13,7 +12,6 @@ _UNESCAPED_PCT_RE = re.compile(r"(?<!%)%(?![s%])")
 
 class DBReader:
     def __init__(self, db_pool: Optional[DatabasePool] = None, config_path: Optional[Path] = None):
-        self.logger = log_manager()
         self.db_pool = db_pool if db_pool is not None else DatabasePool()
         self.root_path = get_project_root(__file__, fallback_parents=2)
         self.config_path = Path(config_path) if config_path else self.root_path / "configs" / "queries.conf"
@@ -30,7 +28,6 @@ class DBReader:
                 raise ValueError(f"No valid 'queries' mapping found in {self.config_path}")
             return {str(k): str(v).strip() for k, v in queries.items() if isinstance(v, str) and v.strip()}
         except Exception as e:
-            self.logger.log_error(f"Failed to load queries from {self.config_path}: {e}")
             raise RuntimeError(f"DBReader failed to load queries from {self.config_path}: {e}") from e
 
     def list_queries(self) -> List[str]:
@@ -80,7 +77,6 @@ class DBReader:
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
             return pd.DataFrame(rows, columns=columns)
         except Exception as e:
-            self.logger.log_error(f"Execution of SQL query '{query_type}' failed: {e}")
             raise RuntimeError(f"Execution of SQL query '{query_type}' failed: {e}") from e
         finally:
             if cursor is not None:

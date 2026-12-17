@@ -25,13 +25,22 @@ class Upsert:
                 conn.commit()
         except Exception:
             if commit and conn:
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             raise
         finally:
             if cursor:
-                cursor.close()
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
             if conn:
-                conn.close()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def get_last_sync(self, sync_key: str = "nvd_cves") -> Optional[datetime]:
         try:
@@ -49,8 +58,8 @@ class Upsert:
                     dt = row[0] if isinstance(row[0], datetime) else datetime.fromisoformat(str(row[0]))
                     return None if dt.year <= 1970 else dt
                 return None
-        except MySQLdb.Error:
-            return None
+        except MySQLdb.Error as e:
+            raise RuntimeError(f"Failed to read last sync timestamp for '{sync_key}': {e}") from e
 
     def record_sync(
         self,
