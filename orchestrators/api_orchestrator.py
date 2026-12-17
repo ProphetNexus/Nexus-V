@@ -100,23 +100,19 @@ class APIManager:
                 self.db.save_nvd_batch(processed_batch)
                 del processed_batch
 
-            # Preserve a saved checkpoint when running a bounded/explicit lookback window
-            # that ends before or at the existing saved checkpoint so incremental gaps are not skipped.
-            next_checkpoint: Optional[datetime]
-            if uses_explicit_window and saved_last_sync_utc is not None:
-                next_checkpoint = max(run_end, saved_last_sync_utc).replace(tzinfo=None)
-            elif uses_explicit_window:
-                next_checkpoint = None
-            else:
-                next_checkpoint = run_end.replace(tzinfo=None)
+            # Avoid advancing the shared incremental checkpoint during an explicit
+            # lookback window (days or start_date) so subsequent incremental runs
+            # do not skip records between an older saved checkpoint and run_end.
+            record_kwargs = {
+                "sync_key": sync_key,
+                "mode": normalized_mode,
+                "status": "completed",
+                "records_processed": total_processed,
+            }
+            if not uses_explicit_window:
+                record_kwargs["last_window_end"] = run_end.replace(tzinfo=None)
 
-            self.db.record_sync(
-                sync_key=sync_key,
-                mode=normalized_mode,
-                status="completed",
-                records_processed=total_processed,
-                last_window_end=next_checkpoint,
-            )
+            self.db.record_sync(**record_kwargs)
             return total_processed
 
         except Exception as e:

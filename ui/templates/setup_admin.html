@@ -16,7 +16,7 @@
     <div class="alert alert-error" role="alert">{{ error_message }}</div>
     {% endif %}
 
-    <form method="POST" action="{{ url_for('setup_admin') }}">
+    <form method="POST" action="{{ url_for('auth.setup_admin') }}">
       <div>
         <label for="username">Admin Username</label>
         <input id="username" name="username" type="text" value="{{ username }}" required autofocus />

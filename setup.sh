@@ -17,6 +17,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+create_private_file() {
+    local target_path="$1"
+    local mode="${2:-600}"
+    (
+        umask 077
+        : > "$target_path"
+        chmod "$mode" "$target_path"
+    )
+}
+
 write_private_file() {
     local target_path="$1"
     local content="$2"
@@ -147,6 +157,7 @@ if [ -f "$SQL_TEMPLATE" ]; then
         TMP_SQL="$(mktemp)"
         chmod 600 "$TMP_SQL"
 
+        create_private_file "$TMP_CNF" 600
         cat > "$TMP_CNF" <<EOF
 [client]
 host=$DB_HOST
@@ -155,6 +166,7 @@ user=$DB_USER
 password=$DB_PASS
 EOF
 
+        create_private_file "$TMP_SQL" 600
         sed "s/\`CVE_DB\`/\`$DB_NAME\`/g" "$SQL_TEMPLATE" > "$TMP_SQL"
 
         if mysql --defaults-extra-file="$TMP_CNF" < "$TMP_SQL"; then
@@ -170,6 +182,3 @@ else
 fi
 
 echo "=== Setup Complete! Run 'source .venv/bin/activate && python main.py' to start. ==="
-```[cite: 22]
-
-Drop in the next security issue whenever you're ready.

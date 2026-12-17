@@ -89,8 +89,8 @@
       <div class="error-box">{{ error_message }}</div>
     {% endif %}
 
-    <form method="post" action="{{ url_for('login') }}">
-      <input type="hidden" name="next" value="{{ next_url or url_for('index') }}" />
+    <form method="post" action="{{ url_for('auth.login') }}">
+      <input type="hidden" name="next" value="{{ next_url or url_for('dashboard.index') }}" />
       <div class="field">
         <label for="username">Username</label>
         <input type="text" id="username" name="username" required autofocus autocomplete="username" />
