@@ -179,6 +179,7 @@
         var cfgEl = document.getElementById("nexusv-config-data");
         appConfig = cfgEl ? JSON.parse(cfgEl.textContent || "{}") : {};
       } catch (e) {
+        console.error("[Nexus-V] Failed to parse config JSON:", e);
         appConfig = {};
       }
 
@@ -215,13 +216,23 @@
         if (!graphPayload || typeof graphPayload !== "object") return null;
         var candidate = graphPayload.figure || graphPayload.chart || graphPayload.plotly || graphPayload.data;
         if (typeof candidate === "string") {
-          try { return JSON.parse(candidate); } catch (e) { return null; }
+          try {
+            return JSON.parse(candidate);
+          } catch (e) {
+            console.error("[Nexus-V] Failed to parse figure JSON string:", e);
+            return null;
+          }
         }
         if (candidate && typeof candidate === "object" && Array.isArray(candidate.data)) {
           return candidate;
         }
         if (typeof graphPayload.figure_json === "string") {
-          try { return JSON.parse(graphPayload.figure_json); } catch (e) { return null; }
+          try {
+            return JSON.parse(graphPayload.figure_json);
+          } catch (e) {
+            console.error("[Nexus-V] Failed to parse figure_json string:", e);
+            return null;
+          }
         }
         return null;
       }
@@ -270,7 +281,9 @@
 
       function renderGraphInStage(graphPayload, windowVal) {
         if (window.Plotly && typeof window.Plotly.purge === "function") {
-          try { window.Plotly.purge(graphStage); } catch (e) {}
+          try { window.Plotly.purge(graphStage); } catch (e) {
+            console.error("[Nexus-V] Failed to purge existing Plotly plot:", e);
+          }
         }
         graphStage.innerHTML = "";
 
@@ -299,6 +312,8 @@
                 }
               });
             }
+          }).catch(function (plotErr) {
+            console.error("[Nexus-V] Plotly rendering error:", plotErr);
           });
           chartStatus.textContent = "Rendered (" + windowVal + ")";
           return;
@@ -403,6 +418,7 @@
           renderCveRows(data.items || []);
           updatePaginationControls(data.page || 1, data.total_pages || 1, data.total || 0);
         } catch (err) {
+          console.error("[Nexus-V] Failed to load CVE records:", err);
           cveTableBody.innerHTML =
             "<tr><td colspan=\"6\" class=\"alert alert-error\">" + escapeHtml(err.message || err) + "</td></tr>";
         }
@@ -536,6 +552,7 @@
           }
           renderCveOverviewModal(data);
         } catch (err) {
+          console.error("[Nexus-V] Failed to load CVE overview for " + cveId + ":", err);
           modalBody.innerHTML = "<div class=\"alert alert-error\">" + escapeHtml(err.message || err) + "</div>";
         }
       }
@@ -582,6 +599,7 @@
           renderGraphInStage(graphPayload, windowType);
           await loadGraphCves();
         } catch (err) {
+          console.error("[Nexus-V] Failed to load graph:", err);
           if (chartStatus) chartStatus.textContent = "Error";
           graphStage.innerHTML = "";
           var errBox = document.createElement("div");

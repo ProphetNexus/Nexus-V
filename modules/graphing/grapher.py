@@ -45,7 +45,7 @@ def _expand_multi_severity_buckets(
 
     grouped["_score_ord"] = grouped[x_col].map(lambda v: score_rank.get(v, len(SCORE_RANGE_ORDER)))
     grouped["_sev_ord"] = grouped[color_col].map(lambda v: sev_rank.get(v, len(SEVERITY_ORDER)))
-    grouped = grouped.sort_values(["_score_ord", "_sev_ord", x_col, color_col]).drop(
+    grouped = grouped.sort_values(["_score_ord", "_sev_ord", x_col, color_col]).drop( # type: ignore
         columns=["_score_ord", "_sev_ord"]
     )
 
@@ -74,7 +74,7 @@ class make_graphs:
                 loaded = yaml.safe_load(f) or {}
                 return loaded.get("graphs", {})
         except Exception as e:
-            raise RuntimeError(f"Make_Graph failed to load config from {self.config_path}: {e}")
+            raise RuntimeError(f"Make_Graph failed to load config from {self.config_path}: {e}") from e
 
     def set_data(self, data):
         self.data = data
@@ -178,4 +178,4 @@ class make_graphs:
             fig.show()
             return None
         except Exception as e:
-            raise RuntimeError(f"Plotting failed for {graph_type}: {e}")
+            raise RuntimeError(f"Plotting failed for {graph_type}: {e}") from e

@@ -6,7 +6,6 @@ from typing import Any, Dict, Iterator, Optional, Tuple
 import MySQLdb
 from werkzeug.security import check_password_hash, generate_password_hash
 from modules.database.user_db_pool import UserDatabasePool
-from modules.logger import log_manager
 
 
 def _hash_token(raw_token: str) -> str:
@@ -24,7 +23,6 @@ class AuthManager:
 
     def __init__(self, db_pool: Optional[UserDatabasePool] = None, token_ttl_hours: int = 12):
         self.db_pool = db_pool if db_pool is not None else UserDatabasePool()
-        self.logger = log_manager()
         self.token_ttl_hours = max(1, int(token_ttl_hours))
 
     @contextmanager
@@ -39,13 +37,22 @@ class AuthManager:
                 conn.commit()
         except Exception:
             if commit and conn:
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             raise
         finally:
             if cursor:
-                cursor.close()
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
             if conn:
-                conn.close()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def ensure_tables(self) -> None:
         with self._get_cursor(commit=True) as cursor:
@@ -247,11 +254,8 @@ class AuthManager:
         cleaned = (raw_token or "").strip()
         if not cleaned:
             return
-        try:
-            with self._get_cursor(commit=True) as cursor:
-                cursor.execute(
-                    "UPDATE `user_tokens` SET `revoked_at` = %s WHERE `token_hash` = %s AND `revoked_at` IS NULL",
-                    (_utc_now_naive(), _hash_token(cleaned)),
-                )
-        except Exception:
-            pass
+        with self._get_cursor(commit=True) as cursor:
+            cursor.execute(
+                "UPDATE `user_tokens` SET `revoked_at` = %s WHERE `token_hash` = %s AND `revoked_at` IS NULL",
+                (_utc_now_naive(), _hash_token(cleaned)),
+            )
