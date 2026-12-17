@@ -38,6 +38,11 @@ class APIManager:
                 except Exception:
                     pass
 
+    def _normalize_utc(self, dt: datetime) -> datetime:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
     def run_nvd_sync(
         self,
         mode: str = "lastmod",
@@ -50,38 +55,45 @@ class APIManager:
     ) -> int:
         start_time = time.time()
         self.last_nvd_processed = 0
-        run_end = end_date if end_date is not None else datetime.now(timezone.utc)
-        if run_end.tzinfo is None:
-            run_end = run_end.replace(tzinfo=timezone.utc)
+        normalized_mode = str(mode or "lastmod").strip().lower()
+        if normalized_mode not in ("lastmod", "full", "all"):
+            raise ValueError(f"Unsupported NVD sync mode: {mode}")
+
+        run_end = self._normalize_utc(end_date if end_date is not None else datetime.now(timezone.utc))
+        saved_last_sync = self.db.get_last_sync(sync_key)
+        saved_last_sync_utc = self._normalize_utc(saved_last_sync) if saved_last_sync is not None else None
 
         resolved_start: Optional[datetime] = None
-        if mode == "lastmod":
+        uses_explicit_window = False
+        if normalized_mode == "lastmod":
             if start_date is not None:
-                resolved_start = start_date if start_date.tzinfo is not None else start_date.replace(tzinfo=timezone.utc)
+                resolved_start = self._normalize_utc(start_date)
+                uses_explicit_window = True
             elif days is not None:
-                resolved_start = run_end - timedelta(days=days)
+                if int(days) <= 0:
+                    raise ValueError("Lookback days must be greater than 0.")
+                resolved_start = run_end - timedelta(days=int(days))
+                uses_explicit_window = True
             elif use_last_sync:
-                last_sync = self.db.get_last_sync(sync_key)
-                if last_sync is not None:
-                    last_sync_utc = last_sync if last_sync.tzinfo is not None else last_sync.replace(tzinfo=timezone.utc)
-                    resolved_start = last_sync_utc - timedelta(minutes=overlap_minutes)
+                if saved_last_sync_utc is not None:
+                    resolved_start = saved_last_sync_utc - timedelta(minutes=max(0, int(overlap_minutes)))
                 else:
                     resolved_start = run_end - timedelta(days=7)
             else:
                 resolved_start = run_end - timedelta(days=7)
 
         self.logger.log_info(
-            f"NVD Sync Started | key={sync_key} | mode={mode.upper()} | start={resolved_start} | end={run_end}"
+            f"NVD Sync Started | key={sync_key} | mode={normalized_mode.upper()} | start={resolved_start} | end={run_end}"
         )
-        self.db.record_sync(sync_key=sync_key, mode=mode, status="running")
+        self.db.record_sync(sync_key=sync_key, mode=normalized_mode, status="running")
 
         total_processed = 0
         total_skipped = 0
         batch_index = 0
         try:
             for raw_batch in self.nvd_puller.stream_raw_data(
-                mode=mode,
-                previous_days=days or 0,
+                mode=normalized_mode,
+                previous_days=int(days) if days is not None else 0,
                 start_date=resolved_start,
                 end_date=run_end,
             ):
@@ -107,12 +119,21 @@ class APIManager:
                     f"NVD Batch #{batch_index} persisted | batch_cves={batch_count} | cumulative_cves={total_processed}"
                 )
 
+            # Never advance the saved checkpoint past an earlier checkpoint during an explicit/partial lookback
+            next_checkpoint: Optional[datetime] = run_end.replace(tzinfo=None)
+            if uses_explicit_window and saved_last_sync_utc is not None:
+                if run_end < saved_last_sync_utc:
+                    next_checkpoint = saved_last_sync_utc.replace(tzinfo=None)
+                    self.logger.log_warning(
+                        f"NVD Sync used explicit window older than saved checkpoint; preserving checkpoint={saved_last_sync_utc}"
+                    )
+
             self.db.record_sync(
                 sync_key=sync_key,
-                mode=mode,
+                mode=normalized_mode,
                 status="completed",
                 records_processed=total_processed,
-                last_window_end=run_end.replace(tzinfo=None),
+                last_window_end=next_checkpoint,
             )
             duration_min = round((time.time() - start_time) / 60, 2)
             self.logger.log_info(
@@ -122,13 +143,13 @@ class APIManager:
             return total_processed
 
         except ValueError as ve:
-            self.db.record_sync(sync_key=sync_key, mode=mode, status="failed", records_processed=total_processed)
+            self.db.record_sync(sync_key=sync_key, mode=normalized_mode, status="failed", records_processed=total_processed)
             self.logger.log_error(
                 f"NVD Sync Configuration Error | key={sync_key} | processed_before_fail={total_processed} | {ve}"
             )
             raise
         except Exception as e:
-            self.db.record_sync(sync_key=sync_key, mode=mode, status="failed", records_processed=total_processed)
+            self.db.record_sync(sync_key=sync_key, mode=normalized_mode, status="failed", records_processed=total_processed)
             self.logger.log_error(
                 f"NVD Sync Halted | key={sync_key} | batch={batch_index} | processed_before_fail={total_processed} | {e}"
             )
