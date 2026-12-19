@@ -14,108 +14,108 @@
     </div>
   </header>
 
-  <section class="card">
-    <div class="controls-grid">
-      <div class="field-group">
-        <label for="viz-select">Visualization</label>
-        <select id="viz-select" class="form-control">
-          {% for v in visualizations %}
-          <option value="{{ v.key }}" {% if v.key == default_visualization %}selected{% endif %}>
-            {{ v.title }} ({{ v.key }})
-          </option>
-          {% endfor %}
-        </select>
+  <div class="dashboard-split-grid">
+    <div class="dashboard-left-stack">
+      <section class="card graph-controls-card">
+        <div class="controls-grid-compact">
+          <div class="field-group">
+            <label for="viz-select">Visualization</label>
+            <select id="viz-select" class="form-control">
+              {% for v in visualizations %}
+              <option value="{{ v.key }}" {% if v.key == default_visualization %}selected{% endif %}>
+                {{ v.title }} ({{ v.key }})
+              </option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="window-select">Time Window</label>
+            <select id="window-select" class="form-control">
+              {% for w in valid_windows %}
+              <option value="{{ w }}" {% if w == "1-month" %}selected{% endif %}>{{ w }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="graph-type-select">Graph Type Override</label>
+            <select id="graph-type-select" class="form-control">
+              <option value="" selected>Config Default</option>
+              {% for gt in valid_graph_types %}
+              <option value="{{ gt }}">{{ gt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="smooth-input">Smoothing Window</label>
+            <input id="smooth-input" type="number" min="1" max="90" step="1" class="form-control" placeholder="Default" />
+          </div>
+        </div>
+
+        <div class="controls-actions-compact">
+          <button id="load-graph-btn" type="button" class="btn btn-primary btn-sm">Load Graph</button>
+          <button id="reset-overrides-btn" type="button" class="btn btn-secondary btn-sm">Reset Overrides</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="chart-header">
+          <h2 id="chart-title">Visualization</h2>
+          <span id="chart-status" class="status-pill">Ready</span>
+        </div>
+        <div id="graph-stage" class="graph-stage">
+          <p class="placeholder-text">Select parameters and click Load Graph to render.</p>
+        </div>
+      </section>
+    </div>
+
+    <section class="card" id="cve-records-section">
+      <div class="table-header-bar">
+        <div>
+          <h2>Graphed CVE Records</h2>
+          <p class="subtitle" id="cve-table-context">Showing CVEs matching the active visualization and time window. Click CVE Details to inspect its overview.</p>
+        </div>
+        <div class="table-meta-controls">
+          <span id="cve-total-badge" class="status-pill">0 records</span>
+          <label for="page-size-select" class="sr-only">Rows per page</label>
+          <select id="page-size-select" class="form-control form-control-sm">
+            <option value="10">10 / page</option>
+            <option value="25" selected>25 / page</option>
+            <option value="50">50 / page</option>
+          </select>
+        </div>
       </div>
 
-      <div class="field-group">
-        <label for="window-select">Time Window</label>
-        <select id="window-select" class="form-control">
-          {% for w in valid_windows %}
-          <option value="{{ w }}" {% if w == "1-month" %}selected{% endif %}>{{ w }}</option>
-          {% endfor %}
-        </select>
+      <div id="active-filter-bar" class="filter-bar" style="display: none;">
+        <span id="active-filter-label" class="filter-chip-text"></span>
+        <button id="clear-chart-filter-btn" type="button" class="btn btn-ghost btn-sm">Clear Chart Slice Filter</button>
       </div>
 
-      <div class="field-group">
-        <label for="graph-type-select">Graph Type Override</label>
-        <select id="graph-type-select" class="form-control">
-          <option value="" selected>Config Default</option>
-          {% for gt in valid_graph_types %}
-          <option value="{{ gt }}">{{ gt }}</option>
-          {% endfor %}
-        </select>
+      <div class="table-responsive">
+        <table class="data-table" id="cve-records-table">
+          <thead>
+            <tr>
+              <th>CVE Details</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody id="cve-table-body">
+            <tr>
+              <td colspan="2" class="placeholder-text">Loading matching CVE records...</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
-      <div class="field-group">
-        <label for="smooth-input">Smoothing Window</label>
-        <input id="smooth-input" type="number" min="1" max="90" step="1" class="form-control" placeholder="Default" />
+      <div class="pagination-bar" id="cve-pagination-bar">
+        <button id="prev-page-btn" type="button" class="btn btn-secondary btn-sm" disabled>Previous</button>
+        <span id="page-info-label" class="status-pill">Page 1 of 1</span>
+        <button id="next-page-btn" type="button" class="btn btn-secondary btn-sm" disabled>Next</button>
       </div>
-    </div>
-
-    <div class="controls-actions">
-      <button id="load-graph-btn" type="button" class="btn btn-primary">Load Graph</button>
-      <button id="reset-overrides-btn" type="button" class="btn btn-secondary">Reset Overrides</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <div class="chart-header">
-      <h2 id="chart-title">Visualization</h2>
-      <span id="chart-status" class="status-pill">Ready</span>
-    </div>
-    <div id="graph-stage" class="graph-stage">
-      <p class="placeholder-text">Select parameters and click Load Graph to render.</p>
-    </div>
-  </section>
-
-  <section class="card" id="cve-records-section">
-    <div class="table-header-bar">
-      <div>
-        <h2>Graphed CVE Records</h2>
-        <p class="subtitle" id="cve-table-context">Showing CVEs matching the active visualization and time window. Click any CVE ID to inspect its overview.</p>
-      </div>
-      <div class="table-meta-controls">
-        <span id="cve-total-badge" class="status-pill">0 records</span>
-        <label for="page-size-select" class="sr-only">Rows per page</label>
-        <select id="page-size-select" class="form-control form-control-sm">
-          <option value="10">10 / page</option>
-          <option value="25" selected>25 / page</option>
-          <option value="50">50 / page</option>
-        </select>
-      </div>
-    </div>
-
-    <div id="active-filter-bar" class="filter-bar" style="display: none;">
-      <span id="active-filter-label" class="filter-chip-text"></span>
-      <button id="clear-chart-filter-btn" type="button" class="btn btn-ghost btn-sm">Clear Chart Slice Filter</button>
-    </div>
-
-    <div class="table-responsive">
-      <table class="data-table" id="cve-records-table">
-        <thead>
-          <tr>
-            <th>CVE ID</th>
-            <th>Severity</th>
-            <th>Score</th>
-            <th>Status</th>
-            <th>Published</th>
-            <th>Description</th>
-          </tr>
-        </thead>
-        <tbody id="cve-table-body">
-          <tr>
-            <td colspan="6" class="placeholder-text">Loading matching CVE records...</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div class="pagination-bar" id="cve-pagination-bar">
-      <button id="prev-page-btn" type="button" class="btn btn-secondary btn-sm" disabled>Previous</button>
-      <span id="page-info-label" class="status-pill">Page 1 of 1</span>
-      <button id="next-page-btn" type="button" class="btn btn-secondary btn-sm" disabled>Next</button>
-    </div>
-  </section>
+    </section>
+  </div>
 
   <!-- CVE Overview Popup Modal -->
   <div id="cve-modal-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cve-modal-title" style="display: none;">
@@ -354,7 +354,7 @@
       function renderCveRows(rows) {
         if (!Array.isArray(rows) || rows.length === 0) {
           cveTableBody.innerHTML =
-            "<tr><td colspan=\"6\" class=\"placeholder-text\">No matching CVE records found for this view.</td></tr>";
+            "<tr><td colspan=\"2\" class=\"placeholder-text\">No matching CVE records found for this view.</td></tr>";
           return;
         }
         cveTableBody.innerHTML = rows.map(function (r) {
@@ -367,11 +367,29 @@
           var desc = escapeHtml(r.description || "");
           return (
             "<tr>" +
-              "<td><button type=\"button\" class=\"cve-link-btn\" data-cve-id=\"" + cveId + "\">" + cveId + "</button></td>" +
-              "<td><span class=\"sev-pill sev-" + escapeHtml(sevClass) + "\">" + sev + "</span></td>" +
-              "<td>" + score + "</td>" +
-              "<td>" + status + "</td>" +
-              "<td class=\"nowrap-cell\">" + pub + "</td>" +
+              "<td class=\"cve-meta-cell\">" +
+                "<div class=\"cve-meta-stack\">" +
+                  "<div class=\"cve-meta-row\">" +
+                    "<span class=\"cve-id-badge\">" + cveId + "</span>" +
+                  "</div>" +
+                  "<div class=\"cve-meta-row\">" +
+                    "<span class=\"sev-pill sev-" + escapeHtml(sevClass) + "\">" +
+                      "<span>" + sev + "</span>" +
+                      "<span class=\"sev-score-divider\">|</span>" +
+                      "<span class=\"sev-score-val\">" + score + "</span>" +
+                    "</span>" +
+                  "</div>" +
+                  "<div class=\"cve-meta-row\">" +
+                    "<span class=\"meta-pill status-pill-badge\">" + status + "</span>" +
+                  "</div>" +
+                  "<div class=\"cve-meta-row\">" +
+                    "<span class=\"meta-pill date-pill\">" + pub + "</span>" +
+                  "</div>" +
+                  "<div class=\"cve-meta-row\">" +
+                    "<button type=\"button\" class=\"cve-detail-pill\" data-cve-id=\"" + cveId + "\">CVE Details</button>" +
+                  "</div>" +
+                "</div>" +
+              "</td>" +
               "<td class=\"desc-cell\">" + desc + "</td>" +
             "</tr>"
           );
@@ -403,7 +421,7 @@
         if (chartFilter && chartFilter.kev_only) params.set("kev_only", "1");
 
         cveTableBody.innerHTML =
-          "<tr><td colspan=\"6\" class=\"placeholder-text\">Loading matching CVE records...</td></tr>";
+          "<tr><td colspan=\"2\" class=\"placeholder-text\">Loading matching CVE records...</td></tr>";
 
         try {
           var headers = {};
@@ -414,13 +432,13 @@
             throw new Error(data.error || "Failed to load CVE records.");
           }
           cveTableContext.textContent =
-            "Records for " + (data.query_type || queryType) + " (" + (data.window_type || windowType) + "). Click any CVE ID for its overview.";
+            "Records for " + (data.query_type || queryType) + " (" + (data.window_type || windowType) + "). Click CVE Details to inspect its overview.";
           renderCveRows(data.items || []);
           updatePaginationControls(data.page || 1, data.total_pages || 1, data.total || 0);
         } catch (err) {
           console.error("[Nexus-V] Failed to load CVE records:", err);
           cveTableBody.innerHTML =
-            "<tr><td colspan=\"6\" class=\"alert alert-error\">" + escapeHtml(err.message || err) + "</td></tr>";
+            "<tr><td colspan=\"2\" class=\"alert alert-error\">" + escapeHtml(err.message || err) + "</td></tr>";
         }
       }
 
@@ -449,22 +467,23 @@
           " • Modified: " + String(fallbackText(ov.last_modified, "N/A")).slice(0, 19);
 
         var kvItems = [
-          ["CVSS Score", fallbackText(ov.score, "N/A")],
-          ["Severity", fallbackText(ov.severity, "N/A")],
-          ["CVSS Version", fallbackText(ov.cvss_version, "N/A")],
-          ["Access Vector", fallbackText(ov.access_vector, "N/A")],
-          ["Exploitability", fallbackText(ov.exploitability_score, "N/A")],
-          ["Impact", fallbackText(ov.impact_score, "N/A")],
-          ["Weaknesses", fallbackText(ov.weaknesses, "N/A")],
-          ["Source", fallbackText(ov.source_identifier, "N/A")]
+          ["CVSS Score", fallbackText(ov.score, "N/A"), false],
+          ["Severity", fallbackText(ov.severity, "N/A"), false],
+          ["CVSS Version", fallbackText(ov.cvss_version, "N/A"), false],
+          ["Access Vector", fallbackText(ov.access_vector, "N/A"), false],
+          ["Exploitability", fallbackText(ov.exploitability_score, "N/A"), false],
+          ["Impact", fallbackText(ov.impact_score, "N/A"), false],
+          ["Weaknesses", fallbackText(ov.weaknesses, "N/A"), false],
+          ["Source", fallbackText(ov.source_identifier, "N/A"), true]
         ];
 
         var html = "<div class=\"modal-kv-grid\">";
-        kvItems.forEach(function (pair) {
+        kvItems.forEach(function (item) {
+          var valClass = item[2] ? "modal-kv-val modal-kv-scroll" : "modal-kv-val";
           html +=
             "<div class=\"modal-kv-tile\">" +
-              "<span class=\"stat-label\">" + escapeHtml(pair[0]) + "</span>" +
-              "<strong class=\"modal-kv-val\">" + escapeHtml(pair[1]) + "</strong>" +
+              "<span class=\"stat-label\">" + escapeHtml(item[0]) + "</span>" +
+              "<strong class=\"" + valClass + "\" title=\"" + escapeHtml(item[1]) + "\">" + escapeHtml(item[1]) + "</strong>" +
             "</div>";
         });
         html += "</div>";
@@ -651,7 +670,7 @@
       }
 
       document.addEventListener("click", function (ev) {
-        var btn = ev.target.closest ? ev.target.closest(".cve-link-btn") : null;
+        var btn = ev.target.closest ? ev.target.closest(".cve-detail-pill, .related-cve-btn") : null;
         if (btn && btn.dataset.cveId) {
           openCveOverview(btn.dataset.cveId);
         }
@@ -668,6 +687,16 @@
           closeModal();
         }
       });
+
+      if (window.ResizeObserver && graphStage) {
+        var stageResizeObserver = new ResizeObserver(function () {
+          var plotEl = graphStage.querySelector(".js-plotly-plot");
+          if (plotEl && window.Plotly && typeof window.Plotly.Plots !== "undefined") {
+            window.Plotly.Plots.resize(plotEl);
+          }
+        });
+        stageResizeObserver.observe(graphStage);
+      }
 
       if (vizSelect && vizSelect.value) {
         loadGraph();
